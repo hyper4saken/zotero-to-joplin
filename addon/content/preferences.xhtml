@@ -1,0 +1,233 @@
+<linkset>
+  <html:link rel="localization" href="__addonRef__-preferences.ftl" />
+</linkset>
+<groupbox
+  onload="Zotero.__addonInstance__.hooks.onPrefsEvent('load', { window })"
+>
+  <groupbox>
+    <html:label
+      ><html:h3 data-i18n="section.connect"
+        >Connect to Joplin</html:h3
+      ></html:label
+    >
+
+    <vbox style="margin-bottom: 8px; margin-left: 1.5em">
+      <html:label style="color: gray" data-i18n="help.webClipper"
+        >In Joplin, open Settings → Web Clipper and enable the
+        service.</html:label
+      >
+    </vbox>
+
+    <vbox style="margin-left: 1.5em">
+      <html:label
+        for="zotero-prefpane-__addonRef__-joplinBaseUrl"
+        data-i18n="label.apiUrl"
+        >Joplin API URL</html:label
+      >
+      <html:input
+        type="text"
+        id="zotero-prefpane-__addonRef__-joplinBaseUrl"
+        preference="joplinBaseUrl"
+        style="width: 26em; flex: 0 0 auto"
+      ></html:input>
+      <html:label style="color: gray" data-i18n="help.apiUrl"
+        >Default: http://127.0.0.1:41184.</html:label
+      >
+    </vbox>
+
+    <vbox style="margin-left: 1.5em; margin-top: 8px">
+      <html:label
+        for="zotero-prefpane-__addonRef__-joplinToken"
+        data-i18n="label.token"
+        >Joplin Token</html:label
+      >
+      <html:input
+        type="password"
+        id="zotero-prefpane-__addonRef__-joplinToken"
+        preference="joplinToken"
+        style="width: 26em; flex: 0 0 auto"
+      ></html:input>
+      <html:label style="color: gray" data-i18n="help.token"
+        >Copy the authorization token from Web Clipper.</html:label
+      >
+      <hbox align="center" style="margin-top: 8px">
+        <html:button
+          id="zotero-prefpane-__addonRef__-testConnection"
+          data-i18n="button.testConnection"
+          style="flex: 0 0 auto"
+          >Test connection</html:button
+        >
+        <html:label
+          id="zotero-prefpane-__addonRef__-connectionStatus"
+          style="
+            max-width: 10em;
+            flex: 0 0 auto;
+            margin-left: 1em;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          "
+        ></html:label>
+      </hbox>
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <html:label
+      ><html:h3 data-i18n="section.location"
+        >Export location</html:h3
+      ></html:label
+    >
+
+    <vbox style="margin-left: 1.5em">
+      <checkbox
+        id="zotero-prefpane-__addonRef__-modeAsk"
+        label="Ask each time"
+        data-i18n-label="option.modeAsk"
+      />
+      <checkbox
+        id="zotero-prefpane-__addonRef__-modeDefault"
+        label="Use default location"
+        data-i18n-label="option.modeDefault"
+      />
+    </vbox>
+
+    <vbox
+      id="zotero-prefpane-__addonRef__-defaultLocationBox"
+      style="margin-left: 3em"
+    >
+      <radiogroup
+        id="zotero-prefpane-__addonRef__-defaultLocationSourceGroup"
+        preference="defaultLocationSource"
+        orient="vertical"
+      >
+        <vbox>
+          <hbox align="center">
+            <radio
+              id="zotero-prefpane-__addonRef__-sourceFixed"
+              label="Set default notebook"
+              data-i18n-label="option.sourceFixed"
+              value="fixed"
+            />
+            <html:label
+              id="zotero-prefpane-__addonRef__-notebookStatus"
+              style="
+                max-width: 10em;
+                flex: 0 0 auto;
+                margin-left: 1em;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+              "
+            ></html:label>
+          </hbox>
+          <vbox
+            id="zotero-prefpane-__addonRef__-defaultNotebookBox"
+            style="margin-left: 1.5em"
+          >
+            <hbox align="center">
+              <html:input
+                type="text"
+                id="zotero-prefpane-__addonRef__-notebookName"
+                preference="notebookName"
+                placeholder="Zotero"
+                readonly="true"
+                style="width: 20em; flex: 0 0 auto; margin-right: 8px"
+              ></html:input>
+              <html:button
+                id="zotero-prefpane-__addonRef__-chooseNotebook"
+                data-i18n="button.choose"
+                style="flex: 0 0 auto"
+                >Choose</html:button
+              >
+            </hbox>
+          </vbox>
+        </vbox>
+
+        <vbox>
+          <radio
+            id="zotero-prefpane-__addonRef__-sourceCollections"
+            label="Follow Zotero collections"
+            data-i18n-label="option.sourceCollections"
+            value="collections"
+          />
+          <vbox
+            id="zotero-prefpane-__addonRef__-collectionsHelp"
+            style="margin-left: 1.5em"
+          >
+            <html:label style="color: gray" data-i18n="help.collections"
+              >Follow the collection indicated by the current view; use the
+              Zotero root when the view does not indicate one.</html:label
+            >
+          </vbox>
+        </vbox>
+      </radiogroup>
+    </vbox>
+  </groupbox>
+
+  <groupbox>
+    <html:label
+      ><html:h3 data-i18n="section.content">Export content</html:h3></html:label
+    >
+    <html:label
+      style="
+        color: gray;
+        margin-bottom: 6px;
+        margin-left: 1.5em;
+        display: block;
+      "
+      data-i18n="help.content"
+      >By default, exports item metadata, Zotero notes, and PDF annotations. The
+      following are optional.</html:label
+    >
+    <vbox style="margin-left: 1.5em">
+      <checkbox
+        id="zotero-prefpane-__addonRef__-includeImages"
+        preference="includeImages"
+        label="Include image/ink annotations (upload as Joplin resources)"
+        data-i18n-label="option.includeImages"
+      />
+      <checkbox
+        id="zotero-prefpane-__addonRef__-includeAbstract"
+        preference="includeAbstract"
+        label="Include abstract"
+        data-i18n-label="option.includeAbstract"
+      />
+      <checkbox
+        id="zotero-prefpane-__addonRef__-includeTags"
+        preference="includeTags"
+        label="Sync Zotero tags to Joplin tags"
+        data-i18n-label="option.includeTags"
+      />
+      <checkbox
+        id="zotero-prefpane-__addonRef__-includeStudyNotes"
+        preference="includeStudyNotes"
+        label="Add “My Study Notes” section to new notes"
+        data-i18n-label="option.includeStudyNotes"
+      />
+    </vbox>
+  </groupbox>
+  <groupbox>
+    <html:label
+      ><html:h3 data-i18n="section.logging">Logging</html:h3></html:label
+    >
+    <checkbox
+      id="zotero-prefpane-__addonRef__-loggingEnabled"
+      preference="loggingEnabled"
+      label="Enable runtime log"
+      data-i18n-label="option.loggingEnabled"
+      style="margin-left: 1.5em"
+    />
+    <html:label style="color: gray; margin-left: 1.5em" data-i18n="help.logging"
+      >Writes runtime events to zotero-joplin.log in the Zotero data directory.
+      Does not log note or paper text.</html:label
+    >
+  </groupbox>
+
+  <vbox style="margin-top: 8px">
+    <html:label style="color: gray" data-i18n="help.usage"
+      >Usage: right-click an item in Zotero and choose “Export content to
+      Joplin”.</html:label
+    >
+  </vbox>
+</groupbox>

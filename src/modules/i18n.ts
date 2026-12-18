@@ -1,0 +1,123 @@
+const en = {
+  "menu.export": "Export content to Joplin",
+  "menu.annotationFormat.quote": "Joplin: Quote",
+  "menu.annotationFormat.code": "Joplin: Code Block…",
+  "menu.annotationFormat.codeWithLanguage": "Joplin: Code Block ({language})…",
+  "menu.annotationFormat.plain": "Joplin: Plain Paragraph (Default)",
+  "prompt.codeLanguage.title": "Code Block Language",
+  "prompt.codeLanguage.message":
+    "Enter the language for this code block (leave blank for untyped ```):",
+  "section.connect": "Connect to Joplin",
+  "help.webClipper":
+    "In Joplin, open Settings → Web Clipper and enable the service.",
+  "label.apiUrl": "Joplin API URL",
+  "help.apiUrl": "Default: http://127.0.0.1:41184.",
+  "label.token": "Joplin Token",
+  "help.token": "Copy the authorization token from Web Clipper.",
+  "button.testConnection": "Test connection",
+  "status.connecting": "Connecting...",
+  "status.connected": "Connected",
+  "status.connectionFailed": "Connection failed: ",
+  "status.connectionFailedShort": "Connection failed",
+  "status.readFailedShort": "Read failed",
+  "section.location": "Export location",
+  "option.modeAsk": "Ask each time",
+  "option.modeDefault": "Use default location",
+  "option.sourceFixed": "Set default notebook",
+  "button.choose": "Choose",
+  "option.sourceCollections": "Follow Zotero collections",
+  "help.collections":
+    "Follow the collection indicated by the current view; use the Zotero root when the view does not indicate one.",
+  "section.content": "Export content",
+  "help.content":
+    "By default, exports item metadata, Zotero notes, and PDF annotations. The following are optional.",
+  "option.includeImages":
+    "Include image/ink annotations (upload as Joplin resources)",
+  "option.includeAbstract": "Include abstract",
+  "option.includeTags": "Sync Zotero tags to Joplin tags",
+  "option.includeStudyNotes": "Add “My Study Notes” section to new notes",
+  "section.logging": "Logging",
+  "option.loggingEnabled": "Enable runtime log",
+  "help.logging":
+    "Writes runtime events to zotero-joplin.log in the Zotero data directory. Does not log note or paper text.",
+  "help.usage":
+    "Usage: right-click an item in Zotero and choose “Export content to Joplin”.",
+  "picker.targetNotebook": "Target notebook",
+  "picker.targetPath": "Target path",
+  "picker.exportingTo": "Exporting to: ",
+  "button.ok": "OK",
+  "button.cancel": "Cancel",
+  "picker.exportTitle": "Choose export location",
+  "picker.defaultTitle": "Choose default notebook",
+  "status.readFailed": "Read failed: ",
+  "progress.selectItem": "Select at least one Zotero item first.",
+  "error.noToken":
+    "Joplin Token is not configured. Open Zotero Settings → Zotero to Joplin.",
+  "error.target": "Unable to determine export location: ",
+  "progress.preparing": "Preparing to export to Joplin...",
+  "progress.connecting": "Connecting to Joplin...",
+  "progress.reading": "Reading existing Joplin notes...",
+  "progress.exporting": "Exporting: {title}",
+  "progress.done": "Export complete",
+  "summary.done": "Export complete: {created} created, {updated} updated",
+  "summary.skipped": ", {skipped} skipped",
+  "summary.failed": ", {failed} failed",
+  "summary.seeLog": "{count} notice(s); see zotero-joplin.log for details.",
+  "error.exportFailed": "Export failed: ",
+  "error.unknown": "Unknown error",
+  "error.missingMarkers": "{title}: managed block markers not found; skipped.",
+  "error.imageUploadFailed": "(image upload failed)",
+  "doc.authors": "Authors",
+  "doc.year": "Year",
+  "doc.type": "Type",
+  "doc.publication": "Publication",
+  "doc.journalAbbrev": "Journal abbreviation",
+  "doc.doi": "DOI",
+  "doc.citekey": "Citekey",
+  "doc.url": "URL",
+  "doc.zotero": "Zotero",
+  "doc.openInZotero": "Open in Zotero",
+  "doc.tags": "Tags",
+  "doc.collections": "Collections",
+  "doc.abstract": "Abstract",
+  "doc.toc": "Table of Contents",
+  "doc.notes": "Zotero Notes",
+  "doc.annotations": "PDF Annotations",
+  "doc.noteFallback": "Note",
+  "doc.pagePrefix": "Page",
+  "doc.unknownPage": "Unknown page",
+  "doc.openAnnotationInZotero": "Open annotation in Zotero",
+  "doc.typeInline": "Type",
+  "doc.colorInline": "Color",
+  "doc.categoryInline": "Category",
+  "doc.annotationType.underline": "Underline",
+  "doc.annotationType.note": "Note",
+  "doc.annotationType.image": "Image",
+  "doc.annotationType.ink": "Ink",
+  "doc.tagsInline": "Tags",
+  "doc.studyNotesHeading": "My Study Notes",
+  "doc.studyNotesPlaceholder": "Write personal notes here.",
+  "doc.imageAlt": "Zotero annotation image",
+  "doc.untitled": "Untitled",
+  "doc.related": "Related notes",
+  "doc.notesLink": "Notes",
+  "doc.annotationsLink": "Annotations",
+  "doc.openNotes": "Open notes",
+  "doc.openAnnotations": "Open annotations",
+  "doc.pdfFallback": "PDF",
+} as const;
+
+export type MessageKey = keyof typeof en;
+
+export function t(
+  key: MessageKey,
+  args?: Record<string, string | number>,
+): string {
+  let text: string = en[key] ?? key;
+  if (args) {
+    for (const [name, value] of Object.entries(args)) {
+      text = text.replace(new RegExp(`\\{${name}\\}`, "g"), String(value));
+    }
+  }
+  return text;
+}
