@@ -1,16 +1,9 @@
+import { logWarn } from "../utils/logger";
+import { parseAnnotationFormatTags } from "./annotationFormat";
 import {
-  normalizeRawTagNames,
-  parseAnnotationFormatTags,
-} from "./annotationFormat";
-import { CodeTextTarget, extractCodeAnnotationsText } from "./pdfCodeText";
-import {
-  PdfDocument,
-  getAttachmentOutline,
-  loadAttachmentPdfDocument,
-  resolveChapterTitle,
-  resolveOutlineHierarchy,
-  type OutlineEntry,
-} from "./pdfOutline";
+  inspectAttachmentPdf,
+  type PdfAnnotationTarget,
+} from "./pdfInspection";
 import {
   AnnotationData,
   AttachmentData,
@@ -28,7 +21,7 @@ function getItem(id: number): Zotero.Item | null {
  * Resolve a selected item to the regular item that owns it.
  * Selecting a PDF attachment or an annotation should sync its parent item.
  */
-export function resolveRegularItem(item: Zotero.Item): Zotero.Item | null {
+function resolveRegularItem(item: Zotero.Item): Zotero.Item | null {
   if (item.isRegularItem()) {
     return item;
   }
@@ -179,7 +172,7 @@ function getCitekey(item: Zotero.Item): string {
   return "";
 }
 
-export function getLibraryInfo(item: Zotero.Item): {
+function getLibraryInfo(item: Zotero.Item): {
   libraryType: string;
   groupID?: number;
   pathPrefix: string;
@@ -205,31 +198,19 @@ export function getLibraryInfo(item: Zotero.Item): {
   };
 }
 
-export function makeItemURI(item: Zotero.Item): string {
+function makeItemURI(item: Zotero.Item): string {
   const { pathPrefix } = getLibraryInfo(item);
   return `zotero://select/${pathPrefix}/items/${item.key}`;
 }
 
-export function makeNoteURI(note: Zotero.Item): string {
+function makeNoteURI(note: Zotero.Item): string {
   const { pathPrefix } = getLibraryInfo(note);
   return `zotero://select/${pathPrefix}/items/${note.key}`;
 }
 
-export function makeAttachmentURI(attachment: Zotero.Item): string {
+function makeAttachmentURI(attachment: Zotero.Item): string {
   const { pathPrefix } = getLibraryInfo(attachment);
   return `zotero://open-pdf/${pathPrefix}/items/${attachment.key}`;
-}
-
-export function makeAnnotationURI(
-  attachment: Zotero.Item,
-  annotation: AnnotationData,
-): string {
-  const { pathPrefix } = getLibraryInfo(attachment);
-  const page = annotation.pageIndex >= 0 ? annotation.pageIndex + 1 : 1;
-  return (
-    `zotero://open-pdf/${pathPrefix}/items/${attachment.key}` +
-    `?page=${page}&annotation=${annotation.key}`
-  );
 }
 
 function parsePosition(position: unknown): any {
@@ -250,8 +231,7 @@ function normalizeAnnotation(
     json?.position ?? (annotation as any).annotationPosition,
   );
   const rawTags = json?.tags || (annotation as any).getTags?.() || [];
-  const allTags = normalizeRawTagNames(rawTags);
-  const { format, userTags: tags } = parseAnnotationFormatTags(allTags);
+  const { format, userTags: tags } = parseAnnotationFormatTags(rawTags);
   const rects = Array.isArray(position?.rects) ? position.rects : [];
 
   return {
@@ -291,85 +271,45 @@ async function getAnnotations(
 
   if (!annotations.length) return [];
 
-  const sharedHolder: { doc: PdfDocument | null } = { doc: null };
-  let docLoadAttempted = false;
-  const getSharedPdfDoc = async (): Promise<PdfDocument | null> => {
-    if (sharedHolder.doc) return sharedHolder.doc;
-    if (docLoadAttempted) return null;
-    docLoadAttempted = true;
-    sharedHolder.doc = await loadAttachmentPdfDocument(attachment);
-    return sharedHolder.doc;
-  };
+  const entries: Array<{ data: AnnotationData; target: PdfAnnotationTarget }> =
+    [];
 
-  const result: AnnotationData[] = [];
-  const codeTargets: CodeTextTarget[] = [];
-
-  try {
-    let outline: OutlineEntry[];
+  for (const annotation of annotations) {
+    let json: any = null;
     try {
-      outline = await getAttachmentOutline(attachment, getSharedPdfDoc);
+      if ((Zotero.Annotations as any)?.toJSON) {
+        json = await (Zotero.Annotations as any).toJSON(annotation);
+      }
     } catch {
-      outline = [];
+      // Fall back to the item's own annotation fields.
     }
-
-    for (const annotation of annotations) {
-      let json: any = null;
-      try {
-        if ((Zotero.Annotations as any)?.toJSON) {
-          json = await (Zotero.Annotations as any).toJSON(annotation);
-        }
-      } catch {
-        // Fall back to the item's own annotation fields.
-      }
-      const { data: normalized, rects } = normalizeAnnotation(annotation, json);
-      if (outline.length) {
-        const hierarchy = resolveOutlineHierarchy(
-          outline,
-          normalized.pageIndex,
-        );
-        if (hierarchy) {
-          normalized.outline = hierarchy;
-        }
-        normalized.chapter =
-          hierarchy?.context ?? hierarchy?.section ?? hierarchy?.chapter;
-      }
-      if (
-        normalized.format?.kind === "code" &&
-        normalized.text &&
-        !normalized.text.includes("\n") &&
-        normalized.pageIndex >= 0 &&
-        rects.length > 0
-      ) {
-        codeTargets.push({
-          key: normalized.key,
-          pageIndex: normalized.pageIndex,
-          rects,
-          fallbackText: normalized.text,
-        });
-      }
-      result.push(normalized);
-    }
-
-    if (codeTargets.length) {
-      try {
-        const recovered = await extractCodeAnnotationsText(
-          attachment,
-          codeTargets,
-          getSharedPdfDoc,
-        );
-        for (const item of result) {
-          const multiLine = recovered.get(item.key);
-          if (multiLine) {
-            item.text = multiLine;
-          }
-        }
-      } catch {
-        // Keep Zotero's original annotation text if PDF text recovery fails.
-      }
-    }
-  } finally {
-    sharedHolder.doc?.dispose();
+    const { data: normalized, rects } = normalizeAnnotation(annotation, json);
+    entries.push({
+      data: normalized,
+      target: {
+        key: normalized.key,
+        text: normalized.text,
+        pageIndex: normalized.pageIndex,
+        format: normalized.format,
+        rects,
+      },
+    });
   }
+
+  const inspection = await inspectAttachmentPdf(
+    attachment,
+    entries.map((entry) => entry.target),
+  );
+  const result: AnnotationData[] = entries.map(({ data }) => {
+    const inspected = inspection.byKey.get(data.key);
+    if (inspected?.outline) {
+      data.outline = inspected.outline;
+    }
+    if (inspected?.codeText) {
+      data.text = inspected.codeText;
+    }
+    return data;
+  });
 
   result.sort((a, b) => {
     if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
@@ -463,9 +403,7 @@ async function noteToMarkdown(note: Zotero.Item): Promise<string> {
       if (markdown) return markdown;
     }
   } catch (error) {
-    Zotero.debug(
-      `[Zotero to Joplin] Note Markdown translator failed: ${error}`,
-    );
+    void logWarn("Note Markdown translator failed", error);
   }
 
   // Fallback: strip HTML using the main window's DOM. This loses formatting

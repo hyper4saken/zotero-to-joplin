@@ -9,15 +9,15 @@ Export Zotero items, child notes, standalone notes, and PDF or EPUB annotations 
 - Exports each selected Zotero item as one Joplin note under the `Zotero` notebook. Selecting an attachment or child note exports its parent item; standalone notes export on their own.
 - Includes item metadata (`Authors`, `Year`, `Type`, `Publication`, `Journal abbreviation`, `DOI`, `Citekey` from `Extra` or Better BibTeX, `URL`, and `Collections`), plus optional `Abstract` and synced Zotero tags.
 - Converts Zotero notes to Markdown and adjusts note heading levels so they sit cleanly under each note's title while leaving code blocks untouched.
-- Organizes exported annotations by PDF outline (`Chapter → Section → Page → Annotation`, with deeper subsection titles as bold context), adds a Joplin-compatible `### Table of Contents` when outline headings exist, and adds an `Open annotation in Zotero` link on every annotation.
-- Displays annotation categories and non-highlight annotation types (`Underline`, `Note`, `Image`, `Ink`) as compact HTML pill badges.
+- Organizes exported Annotations by Outline Heading (`Chapter → Section → Semantic Category → Numbered Annotation`, with deeper subsection context preserved above each body and Annotations without an Outline Heading under `Unassigned / Front Matter`), adds a Joplin-compatible `### Table of Contents` when Outline Headings exist, and adds a compact `p. X · [↗ Open in Zotero](...)` metadata line on every Annotation.
+- Groups annotations under colored semantic category headings (`Definitions`, `Important Concepts`, `Examples`, `Questions / Problems`, `Quotes`, or custom configured labels) with category counts, restarted `01.` numbering, and compact non-highlight type labels (`Underline`, `Note`, `Image`, `Ink`).
 - Lets you format individual text annotations as plain paragraphs (default), quotes, or code blocks (with multi-line indentation recovery from PDF coordinates).
 - Uploads image and ink annotations as Joplin resources and skips re-uploading unchanged images.
 - Preserves any personal notes you write in Joplin outside the plugin's Managed Block when you re-export an item.
 
 ## Requirements
 
-- Zotero 10 (tested with Zotero 10.0.11)
+- Zotero 8–11 (tested with Zotero 11.0)
 - Joplin desktop with the Web Clipper service enabled (tested with Joplin 3.6.15). Joplin must be running when you export.
 - No other Zotero or Joplin plugins are required. Better BibTeX is optional if you use it to provide citekeys.
 
@@ -69,41 +69,35 @@ For `Code Block` annotations whose text Zotero extracted onto a single line, the
 
 Format choices are stored on the annotation as internal Zotero tags (`joplin:quote`, `joplin:code`, `joplin:code:<lang>`, and existing `joplin:plain`) so they sync via Zotero Sync without altering your comments. Selecting **Joplin: Plain Paragraph (Default)** clears any internal format tag so untagged annotations use the default plain-paragraph formatting. These internal tags are stripped from the `Tags:` line in Joplin and can also be viewed or edited directly in Zotero's annotation tag box.
 
-## Annotation categories and badges
+## Annotation organization and categories
 
-Each exported annotation displays its semantic category and (for non-highlight types) its annotation type as inline HTML pill badges directly below the `Open annotation in Zotero` link.
+Exported PDF Annotations are organized by Outline Heading chapter and section (with Annotations lacking an Outline Heading grouped under `Unassigned / Front Matter`), displaying section page ranges and Annotation counts where reliable. Within each section, Annotations are grouped under colored HTML `<h5>` semantic category headings with counts and restarted `01.` numbering, followed by a compact `<small>` line showing the page reference, non-highlight type (if any), and `↗ Open in Zotero` Markdown link.
 
 ### Default categories
 
-| Zotero Color | Hex Code  | Default Category     |
-| ------------ | --------- | -------------------- |
-| Yellow       | `#ffd400` | `Important Concept`  |
-| Green        | `#5fb236` | `Definition`         |
-| Blue         | `#2ea8e5` | `Example`            |
-| Red          | `#ff6666` | `Question / Problem` |
+| Annotation Color   | Hex Code  | Default Color Label  | Heading Display                          |
+| ------------------ | --------- | -------------------- | ---------------------------------------- |
+| Green              | `#5fb236` | `Definition`         | `🟢 ◆ Definitions` (`#347b25`)           |
+| Yellow             | `#ffd400` | `Important Concept`  | `🟡 ✦ Important Concepts` (`#8a6500`)    |
+| Blue               | `#2ea8e5` | `Example`            | `🔵 ⚗ Examples` (`#176b9a`)              |
+| Red                | `#ff6666` | `Question / Problem` | `🔴 ❓ Questions / Problems` (`#b52e2e`) |
+| _(Quote fallback)_ | —         | `Quote`              | `❝ Quotes` (`#495057`)                   |
 
-Mapped categories show only the category label inside the colored pill badge; the raw hex color code and any `Category:` prefix are hidden.
+Mapped categories never leak raw hex codes, and custom `colorLabels` entries keep their configured label text verbatim.
 
-### Unmapped, missing, and invalid colors
+### Quote fallback, uncategorized, and invalid colors
 
-- **Unmapped valid hex colors**: Any valid 3-, 4-, 6-, or 8-digit CSS hex color without a label mapping renders the trimmed color string itself (for example, `#aabbcc`) inside a pill badge using a pastel background and dark text derived from that color to maintain readable contrast (at least 4.5:1 WCAG AA).
-- **Missing or blank colors**: Annotations without a color omit the category badge and leave no blank line.
-- **Invalid color values**: Non-hex or malformed color strings are ignored so invalid CSS is never inserted; no category badge is shown.
+- **Quote fallback**: Annotations formatted as `Quote` (`joplin:quote`) whose color is missing or unmapped group under `❝ Quotes`. Annotations with a mapped **Annotation Color** stay in that color's category while still rendering as a blockquote.
+- **Uncategorized annotations**: Annotations with neither a mapped **Color Label** nor `Quote` format appear under a neutral `📝 Notes` heading when mixed with categorized annotations in the same section, or directly without a category heading when all annotations in the section are uncategorized. Setting `colorLabels` to `{}` disables all built-in **Color Labels**.
+- **Invalid color values**: Non-hex or malformed color strings are ignored so invalid CSS is never inserted into `style="..."`.
 
-### Annotation type badges
+### Annotation type indicators
 
-Highlight annotations (and empty or unrecognized types) do not show a separate type badge. Non-highlight annotations show a muted gray pill badge for their type:
+Highlight annotations (and empty or unrecognized types) omit a type label. Non-highlight annotations include a localized type label inside the `<small>` metadata line (`Underline`, `Note`, `Image`, `Ink`).
 
-- `underline` → `Underline`
-- `note` → `Note`
-- `image` → `Image`
-- `ink` → `Ink`
+### Advanced: customizing Color Labels
 
-When an annotation has both a valid color and one of these four types, both badges appear on the same line separated by a space. When a non-highlight annotation has no valid color, only its type badge is shown.
-
-### Advanced: customizing category labels
-
-You can override the default color-to-category mappings in Zotero's Config Editor (**Settings → Advanced → Config Editor**) using the preference `extensions.zotero.zoterojoplin.colorLabels`.
+You can override the default **Annotation Color** to **Color Label** mappings in Zotero's Config Editor (**Settings → Advanced → Config Editor**) using the preference `extensions.zotero.zoterojoplin.colorLabels`.
 
 Set the value to a JSON object mapping hex colors to labels. Matching is case-insensitive and the leading `#` is optional:
 
@@ -115,7 +109,7 @@ Set the value to a JSON object mapping hex colors to labels. Matching is case-in
 }
 ```
 
-Any valid JSON object replaces the built-in defaults completely rather than merging with them. To disable all category names and display raw hex colors inside pill badges instead, set the value to `{}`. If the preference contains invalid JSON, the plugin logs a warning (when logging is enabled) and falls back to `{}` so exports still complete.
+Any valid JSON object replaces the built-in defaults completely rather than merging with them. To disable all **Color Labels**, set the value to `{}`. If the preference contains invalid JSON, the plugin logs a warning (when logging is enabled) and falls back to `{}` so exports still complete.
 
 ## Export location behavior
 
@@ -151,7 +145,7 @@ Inside each note, Zotero-generated content is enclosed in a Managed Block:
 - **`Connection failed` when testing or exporting**: Make sure Joplin desktop is running and **Web Clipper** is enabled. Confirm **Joplin API URL** in Zotero matches the URL and port shown in Joplin's Web Clipper settings (default `http://127.0.0.1:41184`).
 - **`Target URL is not a Joplin Web Clipper service`**: Another program may be using that port, or the URL points to the wrong address. Check **Settings → Web Clipper** in Joplin and update **Joplin API URL** in Zotero.
 - **Note skipped during re-export (`managed block markers not found; skipped.`)**: The `<!-- zotero-joplin:begin ... -->` or `<!-- zotero-joplin:end -->` markers in that Joplin note were removed or altered. Restore the missing or altered markers around the Zotero-managed section. If you no longer need the existing note, delete it before exporting the Zotero item again to create a new note.
-- **Custom `colorLabels` showing raw hex colors**: Check `extensions.zotero.zoterojoplin.colorLabels` in Zotero's Config Editor to make sure it is valid JSON. Remember that a partial JSON object replaces the built-in defaults rather than extending them.
+- **Custom `colorLabels` falling back to uncategorized `Notes` or missing expected Color Labels**: Check `extensions.zotero.zoterojoplin.colorLabels` in Zotero's Config Editor to make sure it is valid JSON. Remember that a partial JSON object replaces the built-in defaults rather than extending them, and invalid JSON falls back to `{}`.
 - **Checking export errors**: Enable [Logging](#logging), reproduce the issue, and inspect `zotero-joplin.log` in your Zotero data directory.
 
 ## Logging

@@ -1,58 +1,91 @@
-import { JoplinClient } from "./joplinClient";
-import {
-  DEFAULT_COLOR_LABELS,
-  formatDocumentNote,
-  parseColorLabels,
-} from "./formatter";
+import { formatDocumentNote } from "./formatter";
 import {
   collectItemData,
   collectSelectedItems,
   collectStandaloneNoteData,
 } from "./zoteroData";
-import { ItemData, NoteKind, PluginSettings, SyncSummary } from "./types";
-import { getPref } from "../utils/prefs";
+import {
+  ItemData,
+  JoplinNoteRecord,
+  JoplinStore,
+  JoplinTagRecord,
+  PluginSettings,
+  SyncSummary,
+} from "./types";
 import { sha256Hex } from "../utils/hash";
 import { t } from "./i18n";
-import { appendDebugLog } from "../utils/debugLog";
-import { logInfo, logWarn } from "../utils/logger";
-import {
-  generateNoteId,
-  makeUserData,
-  paperKey,
-  parseUserData,
-  parseUserDataTags,
-} from "./noteIdentity";
+import { logError, logInfo } from "../utils/logger";
 
 const MANAGED_BLOCK_RE =
   /<!-- zotero-joplin:begin[\s\S]*?<!-- zotero-joplin:end -->/;
 
-export function getSettings(): PluginSettings {
-  const mode = String(getPref("exportLocationMode") || "default");
-  const source = String(getPref("defaultLocationSource") || "fixed");
-  const rawStudyNotes = getPref("includeStudyNotes");
-  const rawColorLabels = getPref("colorLabels");
-  return {
-    joplinBaseUrl:
-      String(getPref("joplinBaseUrl") || "").trim() || "http://127.0.0.1:41184",
-    joplinToken: String(getPref("joplinToken") || "").trim(),
-    notebookName: String(getPref("notebookName") || "").trim(),
-    exportLocationMode: mode === "ask" ? "ask" : "default",
-    defaultLocationSource: source === "collections" ? "collections" : "fixed",
-    includeImages: Boolean(getPref("includeImages")),
-    includeAbstract: Boolean(getPref("includeAbstract")),
-    includeTags: Boolean(getPref("includeTags")),
-    includeStudyNotes:
-      rawStudyNotes === undefined ? true : Boolean(rawStudyNotes),
-    colorLabels:
-      rawColorLabels === undefined
-        ? { ...DEFAULT_COLOR_LABELS }
-        : parseColorLabels(rawColorLabels, (reason) => {
-            void logWarn(`Invalid colorLabels preference ignored: ${reason}`);
-          }),
-  };
+function paperKey(data: ItemData): string {
+  return `${data.libraryID}:${data.key}`;
 }
 
-export function mergeManagedRegion(
+/**
+ * Build a unique note ID from the paper identifier plus the current
+ * timestamp. The ID is only generated when a note is first created; later
+ * exports find the note through its user_data, not by recomputing this ID.
+ */
+async function generateNoteId(data: ItemData): Promise<string> {
+  const value = `${data.libraryID}:${data.key}:${Date.now()}:${Math.random()}`;
+  return (await sha256Hex(value)).slice(0, 32);
+}
+
+function makeUserData(data: ItemData, trackedTags: string[] = []): string {
+  const tags = [
+    ...new Set(
+      trackedTags.map((tag) => String(tag || "").trim()).filter(Boolean),
+    ),
+  ];
+  return JSON.stringify({
+    "zotero-joplin": {
+      libraryID: data.libraryID,
+      key: data.key,
+      tags,
+    },
+  });
+}
+
+/**
+ * Extract "libraryID:itemKey" from a note's user_data, or null if the note
+ * wasn't created by this plugin.
+ */
+function parseUserData(value: string): string | null {
+  try {
+    const parsed = JSON.parse(String(value || ""));
+    const data = parsed?.["zotero-joplin"];
+    if (data && data.libraryID !== undefined && data.key) {
+      return `${data.libraryID}:${data.key}`;
+    }
+  } catch {
+    // Not our user_data.
+  }
+  return null;
+}
+
+/**
+ * Tags previously applied by the plugin. They are kept in user_data so a
+ * later export can remove tags that are no longer present in Zotero without
+ * touching tags the user added manually in Joplin.
+ */
+function parseUserDataTags(value: string): string[] {
+  try {
+    const parsed = JSON.parse(String(value || ""));
+    const tags = parsed?.["zotero-joplin"]?.tags;
+    if (Array.isArray(tags)) {
+      return [
+        ...new Set(tags.map((tag) => String(tag || "").trim()).filter(Boolean)),
+      ];
+    }
+  } catch {
+    // Not our user_data.
+  }
+  return [];
+}
+
+function mergeManagedRegion(
   existingBody: string,
   generatedBlock: string,
 ): string | null {
@@ -63,23 +96,14 @@ export function mergeManagedRegion(
   return body.replace(MANAGED_BLOCK_RE, () => generatedBlock.trim());
 }
 
-export async function deterministicFolderId(data: ItemData): Promise<string> {
-  return (
-    await sha256Hex(`zotero-joplin-folder:${data.libraryID}:${data.key}`)
-  ).slice(0, 32);
+async function legacyLiteratureNoteId(data: ItemData): Promise<string> {
+  return (await sha256Hex(`zotero-joplin:${data.libraryID}:${data.key}`)).slice(
+    0,
+    32,
+  );
 }
 
-export async function deterministicNoteId(
-  data: ItemData,
-  kind: NoteKind,
-): Promise<string> {
-  const suffix = kind === "literature" ? "" : `${kind}:`;
-  return (
-    await sha256Hex(`zotero-joplin:${suffix}${data.libraryID}:${data.key}`)
-  ).slice(0, 32);
-}
-
-export interface ExistingImageResource {
+interface ExistingImageResource {
   resourceId: string;
   hash: string;
 }
@@ -87,9 +111,7 @@ export interface ExistingImageResource {
 const IMAGE_MARKER_RE =
   /!\[(?:Zotero annotation image|Zotero 注释图片)\]\(:\/([a-f0-9]{32})\)<!-- zotero-joplin-image:([^:\s>]+):([0-9a-f]+) -->/g;
 
-export function parseImageResources(
-  body: string,
-): Map<string, ExistingImageResource> {
+function parseImageResources(body: string): Map<string, ExistingImageResource> {
   const resources = new Map<string, ExistingImageResource>();
   const value = String(body || "");
   let match: RegExpExecArray | null;
@@ -103,57 +125,54 @@ export function parseImageResources(
   return resources;
 }
 
-async function uploadAnnotationImages(
-  client: JoplinClient,
+async function resolveAnnotationImages(
+  store: JoplinStore,
   data: ItemData,
-  markdown: string,
   existingBody = "",
-): Promise<string> {
-  let result = markdown;
+): Promise<Map<string, string>> {
+  const imageMarkdownByKey = new Map<string, string>();
   const existingResources = parseImageResources(existingBody);
   const imageAlt = t("doc.imageAlt");
 
   for (const attachment of data.attachments) {
     for (const annotation of attachment.annotations) {
-      if (!annotation.imageDataUri) continue;
-
-      const token = `![${imageAlt}]({{ZOTERO_JOPLIN_IMAGE:${annotation.key}}})`;
-      if (!result.includes(token)) continue;
+      if (
+        (annotation.type !== "image" && annotation.type !== "ink") ||
+        !annotation.imageDataUri
+      ) {
+        continue;
+      }
 
       const hash = (await sha256Hex(annotation.imageDataUri)).slice(0, 16);
       const cached = existingResources.get(annotation.key);
 
       if (cached && cached.hash === hash) {
-        result = result.replace(
-          token,
+        imageMarkdownByKey.set(
+          annotation.key,
           `![${imageAlt}](:/${cached.resourceId})<!-- zotero-joplin-image:${annotation.key}:${hash} -->`,
         );
         continue;
       }
 
       try {
-        const resourceId = await client.uploadImage(
+        const resourceId = await store.uploadImage(
           annotation.imageDataUri,
           `zotero-${data.key}-${annotation.key}.png`,
         );
-        result = result.replace(
-          token,
+        imageMarkdownByKey.set(
+          annotation.key,
           `![${imageAlt}](:/${resourceId})<!-- zotero-joplin-image:${annotation.key}:${hash} -->`,
         );
       } catch (error) {
-        const detail =
-          error instanceof Error ? error.stack || error.message : String(error);
-        Zotero.debug(
-          `[Zotero to Joplin] Failed to upload annotation image ${annotation.key}: ${detail}`,
+        await logError(
+          `Image upload failed for item ${data.key}, annotation ${annotation.key}`,
+          error,
         );
-        await appendDebugLog(
-          `Image upload failed for item ${data.key}, annotation ${annotation.key}: ${detail}`,
-        );
-        result = result.replace(token, t("error.imageUploadFailed"));
+        imageMarkdownByKey.set(annotation.key, t("error.imageUploadFailed"));
       }
     }
   }
-  return result;
+  return imageMarkdownByKey;
 }
 
 type UpsertAction = "created" | "updated" | "skipped";
@@ -161,7 +180,8 @@ type UpsertAction = "created" | "updated" | "skipped";
 interface UpsertInput {
   id: string;
   title: string;
-  body: string;
+  managedBlock: string;
+  includeStudyNotes: boolean;
   parent_id?: string;
   user_data?: string;
 }
@@ -171,36 +191,57 @@ function appendStudyNotesSection(markdown: string): string {
   return `${base}\n## ${t("doc.studyNotesHeading")}\n\n${t("doc.studyNotesPlaceholder")}\n`;
 }
 
-async function upsertNote(
-  client: JoplinClient,
+async function mergeAndUpdate(
+  store: JoplinStore,
   input: UpsertInput,
-  existingNote?: any,
+  existing: JoplinNoteRecord,
+): Promise<UpsertAction> {
+  const merged = mergeManagedRegion(
+    String(existing.body || ""),
+    input.managedBlock,
+  );
+  if (merged === null) return "skipped";
+  await store.updateNote(input.id, {
+    title: input.title,
+    body: merged,
+    parent_id: input.parent_id,
+    user_data: input.user_data,
+  });
+  return "updated";
+}
+
+async function upsertNote(
+  store: JoplinStore,
+  input: UpsertInput,
+  existingNote?: JoplinNoteRecord | null,
 ): Promise<UpsertAction> {
   const existing =
-    existingNote !== undefined ? existingNote : await client.getNote(input.id);
+    existingNote !== undefined ? existingNote : await store.getNote(input.id);
   if (existing) {
-    const merged = mergeManagedRegion(String(existing.body || ""), input.body);
-    if (merged === null) return "skipped";
-    await client.updateNote(input.id, {
+    return mergeAndUpdate(store, input, existing);
+  }
+
+  const body = input.includeStudyNotes
+    ? appendStudyNotesSection(input.managedBlock)
+    : input.managedBlock;
+
+  try {
+    await store.createNote({
+      id: input.id,
       title: input.title,
-      body: merged,
+      body,
       parent_id: input.parent_id,
       user_data: input.user_data,
     });
-    return "updated";
-  }
-
-  try {
-    await client.createNote(input);
     if (input.user_data) {
       // Joplin's POST endpoint ignores user_data (it is only copied on PUT).
       try {
-        await client.updateNote(input.id, {
+        await store.updateNote(input.id, {
           user_data: input.user_data,
         });
       } catch {
         // Retry once; user_data is the lookup key for future exports.
-        await client.updateNote(input.id, {
+        await store.updateNote(input.id, {
           user_data: input.user_data,
         });
       }
@@ -209,22 +250,9 @@ async function upsertNote(
   } catch (error) {
     // The note may exist but getNote() was unavailable. Try an update once
     // before giving up.
-    const raced = await client.getNote(input.id);
+    const raced = await store.getNote(input.id);
     if (!raced) throw error;
-    const managedForMerge =
-      input.body.match(MANAGED_BLOCK_RE)?.[0] ?? input.body;
-    const merged = mergeManagedRegion(
-      String(raced.body || ""),
-      managedForMerge,
-    );
-    if (merged === null) return "skipped";
-    await client.updateNote(input.id, {
-      title: input.title,
-      body: merged,
-      parent_id: input.parent_id,
-      user_data: input.user_data,
-    });
-    return "updated";
+    return mergeAndUpdate(store, input, raced);
   }
 }
 
@@ -251,9 +279,9 @@ function recordAction(
  * user_data. Deleted notes and Joplin conflict copies are ignored.
  */
 async function buildUserDataIndex(
-  client: JoplinClient,
+  store: JoplinStore,
 ): Promise<Map<string, string>> {
-  const notes = await client.listAllNotesForSync();
+  const notes = await store.listAllNotesForSync();
   const index = new Map<string, string>();
   const createdTimes = new Map<string, number>();
 
@@ -294,7 +322,7 @@ function uniqueTags(tags: string[]): string[] {
 }
 
 async function applyTags(
-  client: JoplinClient,
+  store: JoplinStore,
   noteId: string,
   tags: string[],
   cache: Map<string, string | undefined>,
@@ -302,11 +330,11 @@ async function applyTags(
   for (const tag of uniqueTags(tags)) {
     let tagId = cache.get(tag);
     if (tagId === undefined) {
-      tagId = await client.ensureTag(tag);
+      tagId = await store.ensureTag(tag);
       cache.set(tag, tagId);
     }
     if (tagId) {
-      await client.addTagToNote(tagId, noteId);
+      await store.addTagToNote(tagId, noteId);
     }
   }
 }
@@ -316,7 +344,7 @@ async function applyTags(
  * earlier. Tags added manually in Joplin are left untouched.
  */
 async function syncNoteTags(
-  client: JoplinClient,
+  store: JoplinStore,
   noteId: string,
   desiredTags: string[],
   trackedTags: string[],
@@ -325,12 +353,12 @@ async function syncNoteTags(
   const desired = uniqueTags(desiredTags);
   const tracked = new Set(uniqueTags(trackedTags));
 
-  await applyTags(client, noteId, desired, cache);
+  await applyTags(store, noteId, desired, cache);
   if (!tracked.size) return;
 
-  let currentTags: Array<{ id: string; title: string }>;
+  let currentTags: JoplinTagRecord[];
   try {
-    currentTags = await client.listNoteTags(noteId);
+    currentTags = await store.listNoteTags(noteId);
   } catch {
     return;
   }
@@ -338,12 +366,18 @@ async function syncNoteTags(
   const desiredSet = new Set(desired);
   for (const tag of currentTags) {
     if (!tracked.has(tag.title) || desiredSet.has(tag.title)) continue;
-    await client.removeTagFromNote(tag.id, noteId);
+    await store.removeTagFromNote(tag.id, noteId);
   }
 }
 
 export interface SyncProgress {
   (message: string, progress: number): void;
+}
+
+export interface SyncDocumentOptions {
+  store: JoplinStore;
+  settings: PluginSettings;
+  onProgress?: SyncProgress;
 }
 
 /**
@@ -353,19 +387,15 @@ export interface SyncProgress {
 export async function syncZoteroItemsAsDocument(
   items: Zotero.Item[],
   targetFolderId: string,
-  onProgress?: SyncProgress,
+  options: SyncDocumentOptions,
 ): Promise<SyncSummary> {
-  const settings = getSettings();
+  const { store, settings, onProgress } = options;
   if (!settings.joplinToken) {
     throw new Error(t("error.noToken"));
   }
 
-  const client = new JoplinClient(settings);
-  onProgress?.(t("progress.connecting"), 0);
-  await client.ping();
-
   onProgress?.(t("progress.reading"), 1);
-  const userDataIndex = await buildUserDataIndex(client);
+  const userDataIndex = await buildUserDataIndex(store);
 
   const { regularItems, standaloneNotes } = collectSelectedItems(items);
   const totalItems = regularItems.length + standaloneNotes.length;
@@ -405,10 +435,10 @@ export async function syncZoteroItemsAsDocument(
 
       const mapKey = paperKey(data);
       let noteId = userDataIndex.get(mapKey);
-      let existingNote: any = null;
+      let existingNote: JoplinNoteRecord | null = null;
 
       if (noteId) {
-        existingNote = await client.getNote(noteId);
+        existingNote = await store.getNote(noteId);
         if (
           !existingNote ||
           Number(existingNote.deleted_time || 0) > 0 ||
@@ -422,8 +452,8 @@ export async function syncZoteroItemsAsDocument(
       // One-time migration from the old deterministic ID. Never reuse an ID
       // that has been deleted: Joplin sync treats that as a conflict.
       if (!noteId) {
-        const legacyId = await deterministicNoteId(data, "literature");
-        const legacy = await client.getNote(legacyId);
+        const legacyId = await legacyLiteratureNoteId(data);
+        const legacy = await store.getNote(legacyId);
         if (
           legacy &&
           Number(legacy.deleted_time || 0) === 0 &&
@@ -446,23 +476,24 @@ export async function syncZoteroItemsAsDocument(
       // a tag even if tag syncing was turned off in between.
       const trackedTags = uniqueTags([...previousTags, ...data.tags]);
 
-      let markdown = formatDocumentNote(data, settings);
-      markdown = await uploadAnnotationImages(
-        client,
-        data,
-        markdown,
-        String(existingNote?.body || ""),
-      );
-      if (!existingNote && settings.includeStudyNotes) {
-        markdown = appendStudyNotesSection(markdown);
-      }
+      const imageMarkdownByKey = settings.includeImages
+        ? await resolveAnnotationImages(
+            store,
+            data,
+            String(existingNote?.body || ""),
+          )
+        : undefined;
+      const managedBlock = formatDocumentNote(data, settings, {
+        imageMarkdownByKey,
+      });
 
       const action = await upsertNote(
-        client,
+        store,
         {
           id: noteId,
           title: data.title || "Untitled",
-          body: markdown,
+          managedBlock,
+          includeStudyNotes: Boolean(settings.includeStudyNotes),
           parent_id: targetFolderId,
           user_data: makeUserData(data, trackedTags),
         },
@@ -481,7 +512,7 @@ export async function syncZoteroItemsAsDocument(
       }
 
       if (ok) {
-        await syncNoteTags(client, noteId, desiredTags, trackedTags, tagCache);
+        await syncNoteTags(store, noteId, desiredTags, trackedTags, tagCache);
         await logInfo(`Item ${data.key}: ${action}`);
       }
     } catch (error) {
@@ -491,15 +522,7 @@ export async function syncZoteroItemsAsDocument(
           ? error.message
           : String(error || t("error.unknown"));
       summary.errors.push(`${itemTitle}: ${message}`);
-      await logWarn(`Item ${itemKey}: export failed: ${message}`);
-      Zotero.debug(
-        `[Zotero to Joplin] Document export failed for ${itemKey}: ${error}`,
-      );
-      await appendDebugLog(
-        `Document export failed for ${itemKey}: ${
-          error instanceof Error ? error.stack || error.message : String(error)
-        }`,
-      );
+      await logError(`Document export failed for ${itemKey}`, error);
     }
   }
 

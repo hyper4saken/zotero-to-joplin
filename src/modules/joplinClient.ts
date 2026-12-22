@@ -1,4 +1,13 @@
-import { PluginSettings } from "./types";
+import {
+  JoplinFolderListing,
+  JoplinNotebookEntry,
+  JoplinNoteInput,
+  JoplinNoteRecord,
+  JoplinNoteUpdate,
+  JoplinStore,
+  JoplinTagRecord,
+  PluginSettings,
+} from "./types";
 
 interface RequestOptions {
   body?: any;
@@ -143,7 +152,7 @@ function parseCollectionUserData(
   return null;
 }
 
-export class JoplinClient {
+export class JoplinClient implements JoplinStore {
   private baseUrl: string;
   private token: string;
   private folderRecords: FolderRecord[] | null = null;
@@ -169,6 +178,11 @@ export class JoplinClient {
     return url.toString();
   }
 
+  private invalidateFolderCache(): void {
+    this.folderRecords = null;
+    this.collectionFolderIndex = null;
+  }
+
   private async request(
     method: string,
     path: string,
@@ -191,6 +205,7 @@ export class JoplinClient {
     } as any);
 
     const status = Number(xhr.status || 0);
+    const response = (xhr as any).response ?? null;
     let text = "";
     try {
       text = String(xhr.responseText || "");
@@ -201,11 +216,19 @@ export class JoplinClient {
       return { status, data: null, text };
     }
     if (status < 200 || status >= 300) {
-      let detail = text;
-      try {
-        detail = JSON.parse(text).error || text;
-      } catch {
-        // Keep raw text.
+      let detail = typeof response?.error === "string" ? response.error : text;
+      if (detail === text && text) {
+        try {
+          detail = JSON.parse(text).error || text;
+        } catch {
+          // Keep raw text.
+        }
+      } else if (!detail && response && typeof response === "object") {
+        try {
+          detail = JSON.stringify(response);
+        } catch {
+          // Ignore non-serializable response.
+        }
       }
       throw new Error(
         `Joplin API ${method} ${path} failed (HTTP ${status})${
@@ -213,21 +236,23 @@ export class JoplinClient {
         }`,
       );
     }
-    return { status, data: (xhr as any).response ?? null, text };
+    return { status, data: response, text };
   }
 
   async ping(): Promise<void> {
     const result = await this.request("GET", "/ping", {
       responseType: "text",
     });
-    if (!result.text.includes("JoplinClipperServer")) {
+    const body =
+      result.text || (typeof result.data === "string" ? result.data : "");
+    if (!body.includes("JoplinClipperServer")) {
       throw new Error(
         "Target URL is not a Joplin Web Clipper service. Please check the URL and port.",
       );
     }
   }
 
-  async getNote(noteId: string): Promise<any | null> {
+  async getNote(noteId: string): Promise<JoplinNoteRecord | null> {
     const result = await this.request("GET", `/notes/${noteId}`, {
       query: {
         fields: "id,title,body,parent_id,updated_time,deleted_time,is_conflict",
@@ -237,28 +262,14 @@ export class JoplinClient {
     return result.status === 404 ? null : result.data;
   }
 
-  async createNote(note: {
-    id: string;
-    title: string;
-    body: string;
-    parent_id?: string;
-    user_data?: string;
-  }): Promise<any> {
+  async createNote(note: JoplinNoteInput): Promise<any> {
     const result = await this.request("POST", "/notes", {
       body: note,
     });
     return result.data;
   }
 
-  async updateNote(
-    noteId: string,
-    fields: {
-      title?: string;
-      body?: string;
-      parent_id?: string;
-      user_data?: string;
-    },
-  ): Promise<any> {
+  async updateNote(noteId: string, fields: JoplinNoteUpdate): Promise<any> {
     const result = await this.request("PUT", `/notes/${noteId}`, {
       body: fields,
     });
@@ -269,7 +280,7 @@ export class JoplinClient {
    * Fetch all notes (including trash and conflict copies) with just the
    * fields needed to build the Zotero -> Joplin note index.
    */
-  async listAllNotesForSync(): Promise<any[]> {
+  async listAllNotesForSync(): Promise<JoplinNoteRecord[]> {
     const notes: any[] = [];
     let page = 1;
 
@@ -288,7 +299,7 @@ export class JoplinClient {
         ? result.data.items
         : [];
       notes.push(...items);
-      if (!result.data?.has_more) break;
+      if (!result.data?.has_more || !items.length) break;
       page++;
       if (page > 1000) break;
     }
@@ -296,15 +307,7 @@ export class JoplinClient {
     return notes;
   }
 
-  async getFolder(folderId: string): Promise<any | null> {
-    const result = await this.request("GET", `/folders/${folderId}`, {
-      query: { fields: "id,title,parent_id" },
-      allow404: true,
-    });
-    return result.status === 404 ? null : result.data;
-  }
-
-  async createFolder(folder: {
+  private async createFolder(folder: {
     id?: string;
     title: string;
     parent_id?: string;
@@ -313,10 +316,11 @@ export class JoplinClient {
     const result = await this.request("POST", "/folders", {
       body: folder,
     });
+    this.invalidateFolderCache();
     return result.data;
   }
 
-  async updateFolder(
+  private async updateFolder(
     folderId: string,
     fields: {
       title?: string;
@@ -327,10 +331,11 @@ export class JoplinClient {
     const result = await this.request("PUT", `/folders/${folderId}`, {
       body: fields,
     });
+    this.invalidateFolderCache();
     return result.data;
   }
 
-  async findFolderByTitle(
+  private async findFolderByTitle(
     title: string,
     parentId?: string,
   ): Promise<any | null> {
@@ -345,13 +350,13 @@ export class JoplinClient {
       const match = records.find(
         (record) => record.title === trimmed && record.parent_id === wantParent,
       );
-      if (match) {
-        return {
-          id: match.id,
-          title: match.title,
-          parent_id: match.parent_id,
-        };
-      }
+      return match
+        ? {
+            id: match.id,
+            title: match.title,
+            parent_id: match.parent_id,
+          }
+        : null;
     } catch {
       // Fall back to /search below.
     }
@@ -374,141 +379,11 @@ export class JoplinClient {
     );
   }
 
-  /**
-   * List all notebooks with full paths, e.g. "Zotero/Papers".
-   */
-  async listNotebooks(): Promise<
-    Array<{ id: string; title: string; path: string; parentId: string }>
-  > {
-    const result = await this.request("GET", "/folders", {
-      query: { as_tree: 1 },
-    });
-    const roots: any[] = Array.isArray(result.data)
-      ? result.data
-      : Array.isArray(result.data?.items)
-        ? result.data.items
-        : [];
-
-    const out: Array<{
-      id: string;
-      title: string;
-      path: string;
-      parentId: string;
-    }> = [];
-    const seen = new Set<string>();
-
-    const add = (node: any, prefix: string, parentId: string) => {
-      const id = String(node?.id || "");
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      const title = String(node?.title || "");
-      const path = prefix ? `${prefix}/${title}` : title;
-      out.push({ id, title, path, parentId });
-      if (Array.isArray(node?.children)) {
-        for (const child of node.children) {
-          add(child, path, id);
-        }
-      }
-    };
-
-    for (const node of roots) {
-      add(node, "", "");
-    }
-
-    // If the API returned a flat list without `children`, build paths from
-    // `parent_id`.
-    const flat: any[] = [];
-    const collectFlat = (nodes: any[]) => {
-      for (const node of nodes) {
-        flat.push(node);
-        if (Array.isArray(node?.children)) collectFlat(node.children);
-      }
-    };
-    collectFlat(roots);
-    if (flat.some((node) => node.parent_id)) {
-      const byId = new Map<string, any>(
-        flat.map((node) => [String(node.id), node]),
-      );
-      const pathOf = (node: any, stack: Set<string>): string => {
-        const id = String(node.id);
-        if (stack.has(id)) return String(node.title || "");
-        stack.add(id);
-        const parent = node.parent_id ? byId.get(String(node.parent_id)) : null;
-        return parent
-          ? `${pathOf(parent, stack)}/${String(node.title || "")}`
-          : String(node.title || "");
-      };
-      for (const node of flat) {
-        const id = String(node.id);
-        const path = pathOf(node, new Set());
-        const existing = out.find((entry) => entry.id === id);
-        if (existing) {
-          existing.path = path;
-          existing.parentId = String(node.parent_id || "");
-        } else {
-          out.push({
-            id,
-            title: String(node.title || ""),
-            path,
-            parentId: String(node.parent_id || ""),
-          });
-        }
-      }
-    }
-
-    return out.sort((a, b) => a.path.localeCompare(b.path));
-  }
-
-  /**
-   * Return the Zotero root notebook and all of its descendants.
-   */
-  async listNotebooksUnderRoot(rootTitle = "Zotero"): Promise<{
-    rootId: string;
-    items: Array<{
-      id: string;
-      title: string;
-      path: string;
-      parentId: string;
-    }>;
-  }> {
-    const all = await this.listNotebooks();
-    const root = all.find(
-      (entry) => entry.title === rootTitle && !entry.parentId,
-    );
-    if (!root) return { rootId: "", items: [] };
-
-    const children = new Map<string, typeof all>();
-    for (const entry of all) {
-      if (!entry.parentId) continue;
-      const list = children.get(entry.parentId) || [];
-      list.push(entry);
-      children.set(entry.parentId, list);
-    }
-
-    const items: typeof all = [];
-    const walk = (entry: (typeof all)[number], path: string) => {
-      items.push({ ...entry, path });
-      for (const child of children.get(entry.id) || []) {
-        walk(child, `${path}/${child.title}`);
-      }
-    };
-    walk(root, root.title);
-
-    return { rootId: root.id, items };
-  }
-
-  /**
-   * Ensure a chain of folders exists, using parent IDs rather than a
-   * slash-separated path. This handles collection names containing "/".
-   */
-  private async getFolderRecords(): Promise<FolderRecord[]> {
-    if (this.folderRecords) return this.folderRecords;
-
-    const result = await this.request("GET", "/folders");
-    const roots: any[] = Array.isArray(result.data)
-      ? result.data
-      : Array.isArray(result.data?.items)
-        ? result.data.items
+  private normalizeFolderRecords(data: any): FolderRecord[] {
+    const roots: any[] = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.items)
+        ? data.items
         : [];
 
     const records: FolderRecord[] = [];
@@ -519,11 +394,10 @@ export class JoplinClient {
         if (!id || seen.has(id)) continue;
         seen.add(id);
 
-        const parent = String(node?.parent_id || parentId || "");
         records.push({
           id,
           title: String(node?.title || ""),
-          parent_id: parent,
+          parent_id: String(node?.parent_id || parentId || ""),
           user_data: String(node?.user_data || ""),
         });
 
@@ -533,9 +407,81 @@ export class JoplinClient {
       }
     };
     walk(roots, "");
-
-    this.folderRecords = records;
     return records;
+  }
+
+  /**
+   * Return the Zotero root notebook and all of its descendants.
+   */
+  async listNotebooksUnderRoot(
+    rootTitle = "Zotero",
+  ): Promise<JoplinFolderListing> {
+    const records = await this.getFolderRecords();
+    const root = records.find(
+      (record) => record.title === rootTitle && !record.parent_id,
+    );
+    if (!root) return { rootId: "", items: [] };
+
+    const children = new Map<string, FolderRecord[]>();
+    for (const record of records) {
+      if (!record.parent_id) continue;
+      const list = children.get(record.parent_id) || [];
+      list.push(record);
+      children.set(record.parent_id, list);
+    }
+    for (const list of children.values()) {
+      list.sort((a, b) => a.title.localeCompare(b.title));
+    }
+
+    const items: JoplinNotebookEntry[] = [];
+    const visited = new Set<string>();
+    const walk = (record: FolderRecord, path: string) => {
+      if (visited.has(record.id)) return;
+      visited.add(record.id);
+      items.push({
+        id: record.id,
+        title: record.title,
+        path,
+        parentId: record.parent_id,
+      });
+      for (const child of children.get(record.id) || []) {
+        walk(child, `${path}/${child.title}`);
+      }
+    };
+    walk(root, root.title);
+
+    return { rootId: root.id, items };
+  }
+
+  private async getFolderRecords(): Promise<FolderRecord[]> {
+    if (this.folderRecords) return this.folderRecords;
+
+    const rawItems: any[] = [];
+    let page = 1;
+
+    while (true) {
+      const result = await this.request("GET", "/folders", {
+        query: {
+          fields: "id,title,parent_id,user_data",
+          page,
+          limit: 100,
+        },
+      });
+      if (Array.isArray(result.data)) {
+        rawItems.push(...result.data);
+        break;
+      }
+      const items: any[] = Array.isArray(result.data?.items)
+        ? result.data.items
+        : [];
+      rawItems.push(...items);
+      if (!result.data?.has_more || !items.length) break;
+      page++;
+      if (page > 1000) break;
+    }
+
+    this.folderRecords = this.normalizeFolderRecords(rawItems);
+    return this.folderRecords;
   }
 
   private async getCollectionFolderIndex(): Promise<Map<string, FolderRecord>> {
@@ -566,7 +512,7 @@ export class JoplinClient {
   ): Promise<string> {
     const index = await this.getCollectionFolderIndex();
     const mapKey = `${libraryID}:${key}`;
-    let record = index.get(mapKey);
+    const record = index.get(mapKey);
 
     if (!record) {
       // Migration path for folders created before collection user_data existed.
@@ -587,41 +533,27 @@ export class JoplinClient {
             parent_id: parentId,
           });
         }
-        record = {
-          id: String(byTitle.id),
-          title,
-          parent_id: parentId,
-          user_data: userData,
-        };
-      } else {
-        let created: any;
-        const userData = collectionUserData(libraryID, key);
-        try {
-          created = await this.createFolder({
-            title,
-            parent_id: parentId,
-            user_data: userData,
-          });
-        } catch {
-          created = await this.createFolder({
-            title,
-            parent_id: parentId,
-          });
-        }
-        if (!created?.id) {
-          throw new Error(`Failed to create Joplin notebook: ${title}`);
-        }
-        record = {
-          id: String(created.id),
-          title,
-          parent_id: parentId,
-          user_data: userData,
-        };
+        return String(byTitle.id);
       }
 
-      index.set(mapKey, record);
-      this.folderRecords?.push(record);
-      return record.id;
+      let created: any;
+      const userData = collectionUserData(libraryID, key);
+      try {
+        created = await this.createFolder({
+          title,
+          parent_id: parentId,
+          user_data: userData,
+        });
+      } catch {
+        created = await this.createFolder({
+          title,
+          parent_id: parentId,
+        });
+      }
+      if (!created?.id) {
+        throw new Error(`Failed to create Joplin notebook: ${title}`);
+      }
+      return String(created.id);
     }
 
     const updates: { title?: string; parent_id?: string } = {};
@@ -630,13 +562,15 @@ export class JoplinClient {
 
     if (updates.title !== undefined || updates.parent_id !== undefined) {
       await this.updateFolder(record.id, updates);
-      record.title = title;
-      record.parent_id = parentId;
     }
 
     return record.id;
   }
 
+  /**
+   * Ensure a chain of folders exists, using parent IDs rather than a
+   * slash-separated path. This handles collection names containing "/".
+   */
   async ensureFolderChain(titles: string[]): Promise<string> {
     if (!titles.length) {
       throw new Error("No Joplin folder path provided");
@@ -653,14 +587,6 @@ export class JoplinClient {
           title,
           parent_id: parentId,
         });
-        if (folder?.id && this.folderRecords) {
-          this.folderRecords.push({
-            id: String(folder.id),
-            title,
-            parent_id: String(parentId || ""),
-            user_data: "",
-          });
-        }
       }
       if (!folder?.id) {
         throw new Error(`Failed to create Joplin notebook: ${title}`);
@@ -674,55 +600,7 @@ export class JoplinClient {
     return parentId;
   }
 
-  async ensureNotebookPath(path: string): Promise<string | undefined> {
-    const segments = String(path || "")
-      .split("/")
-      .map((segment) => segment.trim())
-      .filter(Boolean);
-    if (!segments.length) return undefined;
-    return this.ensureFolderChain(segments);
-  }
-
-  async ensureNotebook(name: string): Promise<string | undefined> {
-    return this.ensureNotebookPath(name);
-  }
-
-  async ensureItemFolder(
-    folderId: string,
-    title: string,
-    parentId?: string,
-  ): Promise<string> {
-    const existing = await this.getFolder(folderId);
-    if (existing) {
-      if (parentId && existing.parent_id !== parentId) {
-        await this.updateFolder(folderId, { parent_id: parentId });
-      }
-      return folderId;
-    }
-
-    try {
-      await this.createFolder({
-        id: folderId,
-        title,
-        parent_id: parentId,
-      });
-      return folderId;
-    } catch (error) {
-      // Fall back to a title lookup / non-deterministic creation if custom
-      // folder IDs are not accepted.
-      const found = await this.findFolderByTitle(title, parentId);
-      if (found) return String(found.id);
-
-      const created = await this.createFolder({
-        title,
-        parent_id: parentId,
-      });
-      if (!created?.id) throw error;
-      return String(created.id);
-    }
-  }
-
-  async findTag(title: string): Promise<any | null> {
+  private async findTag(title: string): Promise<any | null> {
     const trimmed = String(title || "").trim();
     if (!trimmed) return null;
 
@@ -763,10 +641,8 @@ export class JoplinClient {
     }
   }
 
-  async listNoteTags(
-    noteId: string,
-  ): Promise<Array<{ id: string; title: string }>> {
-    const out: Array<{ id: string; title: string }> = [];
+  async listNoteTags(noteId: string): Promise<JoplinTagRecord[]> {
+    const out: JoplinTagRecord[] = [];
     let page = 1;
     for (;;) {
       const result = await this.request("GET", `/notes/${noteId}/tags`, {
@@ -782,6 +658,7 @@ export class JoplinClient {
       }
       if (!result.data?.has_more || !items.length) break;
       page++;
+      if (page > 1000) break;
     }
     return out;
   }

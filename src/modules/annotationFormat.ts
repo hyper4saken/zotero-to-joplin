@@ -11,7 +11,7 @@ export function isTextAnnotationType(type: string): boolean {
   return type === "highlight" || type === "underline";
 }
 
-export function normalizeRawTagNames(rawTags: unknown): string[] {
+function normalizeRawTagNames(rawTags: unknown): string[] {
   if (!Array.isArray(rawTags)) return [];
   return rawTags
     .map((tag: any) =>
@@ -20,7 +20,7 @@ export function normalizeRawTagNames(rawTags: unknown): string[] {
     .filter(Boolean);
 }
 
-export function getAnnotationRawTags(annotation: Zotero.Item): string[] {
+function getAnnotationRawTags(annotation: Zotero.Item): string[] {
   try {
     return normalizeRawTagNames((annotation as any).getTags());
   } catch {
@@ -28,7 +28,7 @@ export function getAnnotationRawTags(annotation: Zotero.Item): string[] {
   }
 }
 
-export function sameAnnotationFormat(
+function sameAnnotationFormat(
   a: AnnotationFormat,
   b: AnnotationFormat,
 ): boolean {
@@ -40,21 +40,24 @@ export function sameAnnotationFormat(
 }
 
 function parseFormatTag(tag: string): AnnotationFormat | null {
-  if (tag === QUOTE_TAG) return { kind: "quote" };
-  if (tag === PLAIN_TAG) return { kind: "plain" };
-  if (tag === CODE_TAG) return { kind: "code" };
-  if (tag.startsWith(CODE_TAG_PREFIX)) {
-    const language = sanitizeCodeLanguage(tag.slice(CODE_TAG_PREFIX.length));
+  const trimmed = tag.trim();
+  if (trimmed === QUOTE_TAG) return { kind: "quote" };
+  if (trimmed === PLAIN_TAG) return { kind: "plain" };
+  if (trimmed === CODE_TAG) return { kind: "code" };
+  if (trimmed.startsWith(CODE_TAG_PREFIX)) {
+    const language = sanitizeCodeLanguage(
+      trimmed.slice(CODE_TAG_PREFIX.length),
+    );
     return language ? { kind: "code", language } : { kind: "code" };
   }
   return null;
 }
 
-export function isAnnotationFormatTag(tag: string): boolean {
+function isAnnotationFormatTag(tag: string): boolean {
   return parseFormatTag(tag) !== null;
 }
 
-export function formatToAnnotationTag(format: AnnotationFormat): string | null {
+function formatToAnnotationTag(format: AnnotationFormat): string | null {
   if (format.kind === "quote") return QUOTE_TAG;
   if (format.kind === "code") {
     const language = sanitizeCodeLanguage(format.language);
@@ -125,14 +128,14 @@ export function sanitizeCodeLanguage(language?: string): string {
  * Parse internal Joplin format tags from an annotation's tag list and
  * return both the resolved Annotation Format and the remaining user tags.
  */
-export function parseAnnotationFormatTags(rawTags: string[]): {
+export function parseAnnotationFormatTags(rawTags: unknown): {
   format: AnnotationFormat;
   userTags: string[];
 } {
   let format: AnnotationFormat = DEFAULT_ANNOTATION_FORMAT;
   const userTags: string[] = [];
 
-  for (const tag of rawTags) {
+  for (const tag of normalizeRawTagNames(rawTags)) {
     const parsed = parseFormatTag(tag);
     if (parsed) {
       format = parsed;

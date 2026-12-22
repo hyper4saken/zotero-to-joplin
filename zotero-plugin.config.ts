@@ -20,6 +20,9 @@ export default defineConfig({
     prefs: {
       prefix: pkg.config.prefsPrefix,
     },
+    fluent: {
+      dts: false,
+    },
     esbuildOptions: [
       {
         entryPoints: ["src/index.ts"],

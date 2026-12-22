@@ -244,18 +244,3 @@ export class HeadingSlugTracker {
     return this.used.has(slug);
   }
 }
-
-/**
- * Scan all ATX headings outside fenced code blocks in `lines` and return a
- * map from line index to assigned Joplin anchor slug.
- */
-export function assignDocumentHeadingSlugs(
-  lines: string[],
-): Map<number, string> {
-  const tracker = new HeadingSlugTracker();
-  const slugs = new Map<number, string>();
-  for (const heading of scanMarkdownHeadings(lines)) {
-    slugs.set(heading.lineIndex, tracker.register(heading.text));
-  }
-  return slugs;
-}

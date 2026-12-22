@@ -1,72 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  deterministicFolderId,
-  deterministicNoteId,
-  getSettings,
-  mergeManagedRegion,
-  parseImageResources,
-} from "../src/modules/sync";
-import {
+  BUILT_IN_COLOR_LABELS,
   DEFAULT_COLOR_LABELS,
+  getSettings,
   normalizeColorKey,
+  normalizeColorLabels,
   parseColorLabels,
-} from "../src/modules/formatter";
+} from "../src/modules/settings";
 import { config } from "../package.json";
-import { ItemData } from "../src/modules/types";
 import {
   normalizeFixedSegments,
   resolveDefaultTarget,
   ROOT_NOTEBOOK,
 } from "../src/modules/target";
-import {
-  generateNoteId,
-  makeUserData,
-  paperKey,
-  parseUserData,
-  parseUserDataTags,
-} from "../src/modules/noteIdentity";
-
-const data = {
-  key: "ABCD1234",
-  libraryID: 1,
-} as ItemData;
-
-const literature = await deterministicNoteId(data, "literature");
-const notes = await deterministicNoteId(data, "notes");
-const annotations = await deterministicNoteId(data, "annotations");
-const folder = await deterministicFolderId(data);
-
-const randomId = await generateNoteId(data);
-const randomId2 = await generateNoteId(data);
-if (!/^[0-9a-f]{32}$/.test(randomId)) {
-  throw new Error(`Invalid random note id: ${randomId}`);
-}
-if (randomId === randomId2) {
-  throw new Error("random note ids should not collide");
-}
-if (paperKey(data) !== "1:ABCD1234") {
-  throw new Error("note map key mismatch");
-}
-const userData = makeUserData(data);
-if (parseUserData(userData) !== "1:ABCD1234") {
-  throw new Error("user_data round-trip failed");
-}
-if (parseUserData("{}") !== null) {
-  throw new Error("foreign user_data should be ignored");
-}
-const taggedUserData = makeUserData(data, [
-  " important ",
-  "to-read",
-  "important",
-  "",
-]);
-if (parseUserDataTags(taggedUserData).join(",") !== "important,to-read") {
-  throw new Error("user_data tag round-trip failed");
-}
-if (parseUserDataTags("{}").length !== 0) {
-  throw new Error("foreign user_data tags should be empty");
-}
 
 const pathCases: Array<[string, string]> = [
   ["", "Zotero"],
@@ -91,154 +38,6 @@ const fixedTarget = resolveDefaultTarget({
 } as any);
 if (fixedTarget.segments.join("/") !== ROOT_NOTEBOOK) {
   throw new Error("empty default notebook should resolve to Zotero root");
-}
-
-const markerBody =
-  "![Zotero annotation image](:/0123456789abcdef0123456789abcdef)<!-- zotero-joplin-image:ANN1:abc123 -->";
-const parsedImage = parseImageResources(markerBody).get("ANN1");
-if (
-  !parsedImage ||
-  parsedImage.resourceId !== "0123456789abcdef0123456789abcdef" ||
-  parsedImage.hash !== "abc123"
-) {
-  throw new Error("image resource marker parse failed");
-}
-
-const legacyMarkerBody =
-  "![Zotero 注释图片](:/fedcba9876543210fedcba9876543210)<!-- zotero-joplin-image:ANN2:def456 -->";
-const parsedLegacyImage = parseImageResources(legacyMarkerBody).get("ANN2");
-if (
-  !parsedLegacyImage ||
-  parsedLegacyImage.resourceId !== "fedcba9876543210fedcba9876543210" ||
-  parsedLegacyImage.hash !== "def456"
-) {
-  throw new Error("legacy image resource marker parse failed");
-}
-
-for (const id of [literature, notes, annotations, folder]) {
-  if (!/^[0-9a-f]{32}$/.test(id)) {
-    throw new Error(`Invalid id: ${id}`);
-  }
-}
-if (new Set([literature, notes, annotations, folder]).size !== 4) {
-  throw new Error("IDs should be distinct per kind");
-}
-const literature2 = await deterministicNoteId(data, "literature");
-if (literature !== literature2) throw new Error("deterministic id changed");
-
-const generated = `<!-- zotero-joplin:begin item=ABCD1234 kind=literature -->\nnew\n<!-- zotero-joplin:end -->`;
-const existing = `My notes\n\n<!-- zotero-joplin:begin item=ABCD1234 kind=literature -->\nold\n<!-- zotero-joplin:end -->\n\nAfter`;
-const merged = mergeManagedRegion(existing, generated);
-if (!merged || !merged.includes("My notes") || !merged.includes("After")) {
-  throw new Error(`merge lost surrounding text: ${merged}`);
-}
-if (merged.includes("old") || !merged.includes("new")) {
-  throw new Error(`merge did not replace block: ${merged}`);
-}
-if (mergeManagedRegion("no markers", generated) !== null) {
-  throw new Error("missing markers should return null");
-}
-
-// mergeManagedRegion preserves edited/deleted Personal Notes and surrounding user content across repeated merges
-{
-  const blockV1 = [
-    "<!-- zotero-joplin:begin item=ABCD1234 kind=document library=1 version=1 -->",
-    "",
-    "# Paper Title",
-    "",
-    "v1 body",
-    "",
-    "<!-- zotero-joplin:end -->",
-    "",
-  ].join("\n");
-  const blockV2 = [
-    "<!-- zotero-joplin:begin item=ABCD1234 kind=document library=1 version=2 -->",
-    "",
-    "# Paper Title",
-    "",
-    "v2 body",
-    "",
-    "<!-- zotero-joplin:end -->",
-    "",
-  ].join("\n");
-
-  const withEditedStudyNotes = [
-    "Top user preamble",
-    "",
-    blockV1.trimEnd(),
-    "",
-    "## My Study Notes",
-    "",
-    "Edited personal takeaways.",
-    "",
-  ].join("\n");
-
-  const mergedOnce = mergeManagedRegion(withEditedStudyNotes, blockV2);
-  if (!mergedOnce) {
-    throw new Error("expected mergeManagedRegion to succeed with markers");
-  }
-  const mergedTwice = mergeManagedRegion(mergedOnce, blockV2);
-  if (
-    !mergedTwice ||
-    !mergedTwice.startsWith("Top user preamble\n\n") ||
-    !mergedTwice.includes("v2 body") ||
-    mergedTwice.includes("v1 body") ||
-    !mergedTwice.endsWith(
-      "## My Study Notes\n\nEdited personal takeaways.\n",
-    ) ||
-    mergedTwice.split("<!-- zotero-joplin:begin").length - 1 !== 1 ||
-    mergedTwice.split("<!-- zotero-joplin:end -->").length - 1 !== 1
-  ) {
-    throw new Error(
-      `Repeated merge corrupted surrounding/edited Personal Notes:\n${mergedTwice}`,
-    );
-  }
-
-  const deletedPersonalNotes = blockV1;
-  const mergedDeleted = mergeManagedRegion(deletedPersonalNotes, blockV2);
-  if (
-    !mergedDeleted ||
-    mergedDeleted.includes("## My Study Notes") ||
-    !mergedDeleted.includes("v2 body") ||
-    mergedDeleted.split("<!-- zotero-joplin:begin").length - 1 !== 1
-  ) {
-    throw new Error(
-      `Deleted Personal Notes must remain absent on merge:\n${mergedDeleted}`,
-    );
-  }
-
-  // Literal '$' replacement sequences ($$, $&, $') inside generated content must not expand
-  const dollarBlock = [
-    "<!-- zotero-joplin:begin item=ABCD1234 kind=document library=1 version=3 -->",
-    "",
-    "Formula $$x^2$$, ampersand token $&, and trailing token $' stay literal.",
-    "",
-    "<!-- zotero-joplin:end -->",
-    "",
-  ].join("\n");
-  const expectedMergedDollar = [
-    "Top user preamble\r\n",
-    dollarBlock.trim(),
-    "\r\n## My Study Notes\n\nKeep byte-for-byte tail.\n",
-  ].join("\n");
-  const preExistingDollarNote = [
-    "Top user preamble\r\n",
-    blockV1.trim(),
-    "\r\n## My Study Notes\n\nKeep byte-for-byte tail.\n",
-  ].join("\n");
-
-  const dollarOnce = mergeManagedRegion(preExistingDollarNote, dollarBlock);
-  if (dollarOnce !== expectedMergedDollar) {
-    throw new Error(
-      `mergeManagedRegion expanded $-sequences or altered surrounding bytes:\n${dollarOnce}`,
-    );
-  }
-  const dollarTwice = mergeManagedRegion(dollarOnce, dollarBlock);
-  if (dollarTwice !== expectedMergedDollar) {
-    throw new Error(
-      `Repeated merge with $-sequences altered content or duplicated block:\n${dollarTwice}`,
-    );
-  }
 }
 
 // Color label normalization and parsing
@@ -329,10 +128,36 @@ if (
     "#ff6666": "Question / Problem",
   };
   const defaultKeys = Object.keys(DEFAULT_COLOR_LABELS);
-  if (defaultKeys.length !== 4) {
+  if (BUILT_IN_COLOR_LABELS.length !== 4 || defaultKeys.length !== 4) {
     throw new Error(
-      `DEFAULT_COLOR_LABELS expected 4 entries, got ${defaultKeys.length}`,
+      `BUILT_IN_COLOR_LABELS / DEFAULT_COLOR_LABELS expected 4 entries, got ${BUILT_IN_COLOR_LABELS.length} / ${defaultKeys.length}`,
     );
+  }
+  const seenKeys = new Set<string>();
+  const seenPriorities = new Set<number>();
+  for (const spec of BUILT_IN_COLOR_LABELS) {
+    if (seenKeys.has(spec.key) || seenPriorities.has(spec.priority)) {
+      throw new Error(
+        `Duplicate built-in Color Label key or priority: ${JSON.stringify(spec)}`,
+      );
+    }
+    seenKeys.add(spec.key);
+    seenPriorities.add(spec.priority);
+    if (DEFAULT_COLOR_LABELS[spec.hex] !== spec.defaultLabel) {
+      throw new Error(
+        `DEFAULT_COLOR_LABELS[${spec.hex}] = ${DEFAULT_COLOR_LABELS[spec.hex]}, expected ${spec.defaultLabel}`,
+      );
+    }
+    if (spec.defaultLabel !== expectedDefaults[spec.hex]) {
+      throw new Error(
+        `BUILT_IN_COLOR_LABELS[${spec.hex}] = ${spec.defaultLabel}, expected ${expectedDefaults[spec.hex]}`,
+      );
+    }
+    if (!/^#[0-9a-f]{6}$/.test(spec.headingColor) || !spec.icon) {
+      throw new Error(
+        `Invalid built-in Color Label styling metadata: ${JSON.stringify(spec)}`,
+      );
+    }
   }
   for (const [hex, label] of Object.entries(expectedDefaults)) {
     if (DEFAULT_COLOR_LABELS[hex] !== label) {
@@ -505,12 +330,48 @@ if (
         );
       }
     }
+
+    // 4. normalizeColorLabels normalizes manual maps cleanly without hidden identity tracking,
+    //    and getSettings() returns fresh plain objects independent of DEFAULT_COLOR_LABELS.
+    store.delete(`${config.prefsPrefix}.colorLabels`);
+    const defaultFromSettings1 = getSettings().colorLabels!;
+    const defaultFromSettings2 = getSettings().colorLabels!;
+    if (
+      defaultFromSettings1 === defaultFromSettings2 ||
+      defaultFromSettings1 === DEFAULT_COLOR_LABELS
+    ) {
+      throw new Error(
+        "getSettings().colorLabels should return a fresh plain object copy of defaults",
+      );
+    }
+
+    const manualNormalized = normalizeColorLabels({
+      " #FFD400 ": " Crucial ",
+      "2ea8e5": "Example",
+      "": "Ignored",
+      "#5fb236": "   ",
+      "#ff6666": 123,
+    });
+    if (
+      Object.keys(manualNormalized).length !== 2 ||
+      manualNormalized["#ffd400"] !== "Crucial" ||
+      manualNormalized["#2ea8e5"] !== "Example"
+    ) {
+      throw new Error(
+        `normalizeColorLabels should normalize valid entries and drop invalid ones, got ${JSON.stringify(manualNormalized)}`,
+      );
+    }
+    if (
+      Object.keys(normalizeColorLabels(null)).length !== 0 ||
+      Object.keys(normalizeColorLabels(["#ffd400"])).length !== 0
+    ) {
+      throw new Error(
+        "normalizeColorLabels should return {} for non-object inputs",
+      );
+    }
   } finally {
     (globalThis as any).Zotero = prevZotero;
   }
 }
 
-console.log(
-  "sync utils test: OK",
-  JSON.stringify({ literature, notes, annotations, folder }),
-);
+console.log("sync utils test: OK");

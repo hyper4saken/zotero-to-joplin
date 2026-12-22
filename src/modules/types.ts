@@ -14,8 +14,6 @@ export interface PluginSettings {
   colorLabels?: Record<string, string>;
 }
 
-export type NoteKind = "literature" | "notes" | "annotations";
-
 export interface CreatorInfo {
   firstName: string;
   lastName: string;
@@ -40,7 +38,6 @@ export interface AnnotationData {
   color: string;
   pageLabel: string;
   pageIndex: number;
-  chapter?: string;
   outline?: AnnotationOutline;
   sortIndex: string;
   tags: string[];
@@ -95,4 +92,69 @@ export interface SyncSummary {
   skipped: number;
   failed: number;
   errors: string[];
+}
+
+export interface JoplinNoteRecord {
+  id: string;
+  title?: string;
+  body?: string;
+  parent_id?: string;
+  user_data?: string;
+  updated_time?: number;
+  deleted_time?: number;
+  is_conflict?: number;
+  created_time?: number;
+}
+
+export interface JoplinNoteInput {
+  id: string;
+  title: string;
+  body: string;
+  parent_id?: string;
+  user_data?: string;
+}
+
+export interface JoplinNoteUpdate {
+  title?: string;
+  body?: string;
+  parent_id?: string;
+  user_data?: string;
+}
+
+export interface JoplinNotebookEntry {
+  id: string;
+  title: string;
+  path: string;
+  parentId: string;
+}
+
+export interface JoplinFolderListing {
+  rootId: string;
+  items: JoplinNotebookEntry[];
+}
+
+export interface JoplinTagRecord {
+  id: string;
+  title: string;
+}
+
+export interface JoplinStore {
+  ping(): Promise<void>;
+  getNote(noteId: string): Promise<JoplinNoteRecord | null>;
+  createNote(note: JoplinNoteInput): Promise<any>;
+  updateNote(noteId: string, fields: JoplinNoteUpdate): Promise<any>;
+  listAllNotesForSync(): Promise<JoplinNoteRecord[]>;
+  ensureFolderChain(titles: string[]): Promise<string>;
+  ensureCollectionFolder(
+    parentId: string,
+    libraryID: number,
+    key: string,
+    title: string,
+  ): Promise<string>;
+  listNotebooksUnderRoot(rootTitle?: string): Promise<JoplinFolderListing>;
+  ensureTag(title: string): Promise<string | undefined>;
+  addTagToNote(tagId: string, noteId: string): Promise<void>;
+  listNoteTags(noteId: string): Promise<JoplinTagRecord[]>;
+  removeTagFromNote(tagId: string, noteId: string): Promise<void>;
+  uploadImage(dataUri: string, title: string): Promise<string>;
 }

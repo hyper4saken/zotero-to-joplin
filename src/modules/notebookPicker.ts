@@ -1,26 +1,19 @@
-import { JoplinClient } from "./joplinClient";
 import { t } from "./i18n";
+import { logError } from "../utils/logger";
 import { ROOT_NOTEBOOK, normalizeFixedSegments } from "./target";
-import { PluginSettings } from "./types";
+import { JoplinNotebookEntry, JoplinStore } from "./types";
 
 export interface NotebookSelection {
   folderId: string;
   path: string;
 }
 
-interface PickNotebookOptions {
-  settings: PluginSettings;
+export interface PickNotebookOptions {
+  store: JoplinStore;
   title?: string;
   initialFolderId?: string;
   initialPath?: string;
   showEffectivePath?: boolean;
-}
-
-interface NotebookEntry {
-  id: string;
-  title: string;
-  path: string;
-  parentId: string;
 }
 
 /**
@@ -30,10 +23,8 @@ interface NotebookEntry {
 export async function pickNotebook(
   options: PickNotebookOptions,
 ): Promise<NotebookSelection | null> {
-  const client = new JoplinClient(options.settings);
-  await client.ping();
-  const listing = await client.listNotebooksUnderRoot(ROOT_NOTEBOOK);
-  const notebooks: NotebookEntry[] = listing.items.length
+  const listing = await options.store.listNotebooksUnderRoot(ROOT_NOTEBOOK);
+  const notebooks: JoplinNotebookEntry[] = listing.items.length
     ? listing.items
     : [
         {
@@ -104,7 +95,7 @@ export async function pickNotebook(
     const root =
       notebooks.find((entry) => entry.path === ROOT_NOTEBOOK) || notebooks[0];
 
-    const byParent = new Map<string, NotebookEntry[]>();
+    const byParent = new Map<string, JoplinNotebookEntry[]>();
     for (const entry of notebooks) {
       if (entry === root) continue;
       const list = byParent.get(entry.parentId) || [];
@@ -112,7 +103,7 @@ export async function pickNotebook(
       byParent.set(entry.parentId, list);
     }
 
-    const treeRows: Array<{ entry: NotebookEntry; label: string }> = [];
+    const treeRows: Array<{ entry: JoplinNotebookEntry; label: string }> = [];
     const seen = new Set<string>();
 
     if (root) {
@@ -334,7 +325,7 @@ export async function pickNotebook(
               finish(null);
             }
           } catch (error) {
-            Zotero.debug(`[Zotero to Joplin] Notebook picker failed: ${error}`);
+            void logError("Notebook picker failed", error);
             finish(null);
           }
         },

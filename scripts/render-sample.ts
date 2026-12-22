@@ -1,9 +1,4 @@
-import {
-  formatAnnotationsNote,
-  formatDocumentNote,
-  formatLiteratureNote,
-  formatNotesNote,
-} from "../src/modules/formatter";
+import { formatDocumentNote } from "../src/modules/formatter";
 import { ItemData, PluginSettings } from "../src/modules/types";
 
 const settings: PluginSettings = {
@@ -81,7 +76,7 @@ const data: ItemData = {
           color: "#ffd400",
           pageLabel: "5",
           pageIndex: 4,
-          chapter: "2.1 Data Collection",
+          outline: { chapter: "2.1 Data Collection" },
           sortIndex: "00004|002694|00195",
           tags: ["method"],
         },
@@ -103,102 +98,101 @@ const data: ItemData = {
   itemURI: "zotero://select/library/items/ITEMKEY1",
 };
 
-const literature = formatLiteratureNote(data, settings, {
-  notesNoteId: "notesnoteid",
-  annotationsNoteId: "annotationsnoteid",
-});
-const notes = formatNotesNote(data);
-const annotations = formatAnnotationsNote(data, settings);
 const preview = formatDocumentNote(data, settings);
 
-console.log("===== literature =====");
-console.log(literature);
-console.log("===== notes =====");
-console.log(notes);
-console.log("===== annotations =====");
-console.log(annotations);
+console.log("===== document =====");
+console.log(preview);
 
 const checks: Array<[string, boolean]> = [
-  ["literature kind", literature.includes("kind=literature")],
+  ["document kind", preview.includes("kind=document")],
   [
-    "literature item link",
-    literature.includes("zotero://select/library/items/ITEMKEY1"),
+    "document item link",
+    preview.includes("zotero://select/library/items/ITEMKEY1"),
   ],
-  ["literature notes link", literature.includes(":/notesnoteid")],
-  ["literature annotations link", literature.includes(":/annotationsnoteid")],
-  ["literature no annotation content", !literature.includes("annotation=ANN")],
-  ["notes kind", notes.includes("kind=notes")],
-  ["notes content", notes.includes("Use **managed regions**.")],
-  ["note h1 nested under note title", notes.includes("#### Reading idea")],
-  ["note h2 nested under h1", notes.includes("##### Idea")],
-  ["note h3 nested under h2", notes.includes("###### Detail")],
-  ["note code fence untouched", notes.includes("```js\n# not a heading\n```")],
-  ["note h2-only starts at h4", notes.includes("#### Only section")],
-  ["note h2-only not h5", !notes.includes("##### Only section")],
-  ["document note h1 nested", preview.includes("#### Reading idea")],
+  ["notes content", preview.includes("Use **managed regions**.")],
+  ["note h1 nested under note title", preview.includes("#### Reading idea")],
+  ["note h2 nested under h1", preview.includes("##### Idea")],
+  ["note h3 nested under h2", preview.includes("###### Detail")],
+  [
+    "note code fence untouched",
+    preview.includes("```js\n# not a heading\n```"),
+  ],
+  ["note h2-only starts at h4", preview.includes("#### Only section")],
+  ["note h2-only not h5", !preview.includes("##### Only section")],
   ["document note h1 not sibling", !preview.includes("\n### Reading idea")],
   [
     "note heading link",
-    notes.includes(
+    preview.includes(
       "### [My reading note](zotero://select/library/items/NOTEKEY1)",
     ),
   ],
-  ["no redundant note link", !notes.includes("Open this note in Zotero")],
-  ["notes no annotation", !notes.includes("annotation=ANN")],
-  ["annotations kind", annotations.includes("kind=annotations")],
-  ["toc present", annotations.includes("### Table of Contents")],
+  ["no redundant note link", !preview.includes("Open this note in Zotero")],
+  ["toc present", preview.includes("### Table of Contents")],
   [
     "toc chapter link",
-    annotations.includes("- [2.1 Data Collection](#21-data-collection)"),
+    preview.includes("- [2.1 Data Collection](#21-data-collection)") &&
+      preview.includes(
+        "- [Unassigned / Front Matter](#unassigned-front-matter)",
+      ),
   ],
-  ["annotation link", annotations.includes("annotation=ANN00001")],
-  ["annotation page", annotations.includes("###### Page 5")],
+  ["annotation link", preview.includes("annotation=ANN00001")],
+  [
+    "chapter subtitle",
+    preview.includes("<small>Page 5 · 1 annotation</small>"),
+  ],
   [
     "attachment heading link",
-    annotations.includes(
+    preview.includes(
       "### [paper.pdf](zotero://open-pdf/library/items/ATTACH01)",
     ),
   ],
-  ["chapter heading emitted", annotations.includes("#### 2.1 Data Collection")],
+  ["chapter heading emitted", preview.includes("#### 2.1 Data Collection")],
+  [
+    "unassigned section emitted",
+    preview.includes("#### Unassigned / Front Matter") &&
+      preview.includes(
+        "<small>Annotations not associated with a PDF outline section</small>",
+      ),
+  ],
   [
     "annotation deep link",
-    annotations.includes(
-      "[Open annotation in Zotero](zotero://open-pdf/library/items/ATTACH01?page=5&annotation=ANN00001)",
+    preview.includes(
+      "<small>📄 p. 5 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATTACH01?page=5&annotation=ANN00001)</small>",
     ),
   ],
   [
     "annotation image deep link",
-    annotations.includes(
-      "[Open annotation in Zotero](zotero://open-pdf/library/items/ATTACH01?page=7&annotation=ANN00002)",
+    preview.includes(
+      "<small>📄 p. 7 · Image · [↗ Open in Zotero](zotero://open-pdf/library/items/ATTACH01?page=7&annotation=ANN00002)</small>",
     ),
   ],
-  ["page group p5 (h6 under chapter)", annotations.includes("###### Page 5")],
-  ["page group p7 (h4 without chapter)", annotations.includes("#### Page 7")],
+  [
+    "numbered inline annotation",
+    preview.includes("**01.** Key sentence about [important] things."),
+  ],
   [
     "no old bold chapter link headings",
-    !annotations.includes("**[2.1 Data Collection]"),
+    !preview.includes("**[2.1 Data Collection]"),
   ],
-  ["no redundant PDF link", !annotations.includes("[Open PDF]")],
-  [
-    "no redundant annotation link",
-    !annotations.includes("[Jump to annotation]"),
-  ],
+  ["no redundant PDF link", !preview.includes("[Open PDF]")],
+  ["no redundant annotation link", !preview.includes("[Jump to annotation]")],
   [
     "annotation image placeholder",
-    annotations.includes(
-      "![Zotero annotation image]({{ZOTERO_JOPLIN_IMAGE:ANN00002}})",
+    preview.includes(
+      "**01.**\n\n![Zotero annotation image]({{ZOTERO_JOPLIN_IMAGE:ANN00002}})",
     ),
   ],
-  ["annotations no note content", !annotations.includes("managed regions")],
   [
     "preview has everything",
     preview.includes("managed regions") &&
       preview.includes("annotation=ANN00001"),
   ],
+  ["no study notes inside formatter", !preview.includes("## My Study Notes")],
   [
-    "no study notes inside formatter",
-    !preview.includes("## My Study Notes") &&
-      !annotations.includes("## My Study Notes"),
+    "footer present",
+    preview.includes(
+      "<small>Generated from Zotero · Exported to Joplin</small>",
+    ),
   ],
   ["managed end", preview.includes("<!-- zotero-joplin:end -->")],
   ["english notes heading", preview.includes("## Zotero Notes")],
@@ -206,13 +200,11 @@ const checks: Array<[string, boolean]> = [
   ["english abstract", preview.includes("## Abstract")],
   ["english metadata label", preview.includes("**Authors**")],
   [
-    "semantic category pill badges",
+    "semantic category headings",
     preview.includes(
-      '<span style="display:inline-block;background-color:#fff4bf;color:#8a6500;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Important Concept</span>',
+      '<h5 style="color:#8a6500;">🟡 ✦ Important Concepts · 1</h5>',
     ) &&
-      preview.includes(
-        '<span style="display:inline-block;background-color:#e0f2fc;color:#176b9a;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Example</span> <span style="display:inline-block;background-color:#f1f3f5;color:#495057;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Image</span>',
-      ) &&
+      preview.includes('<h5 style="color:#176b9a;">🔵 ⚗ Examples · 1</h5>') &&
       !preview.includes("Category:") &&
       !preview.includes("Type: highlight | Color:") &&
       !preview.includes("Type: image | Color:"),

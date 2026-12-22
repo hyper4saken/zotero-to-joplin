@@ -1,16 +1,16 @@
 {
-  "name": "zotero-joplin",
+  "name": "zotero-to-joplin",
   "type": "module",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "description": "Sync Zotero child notes and PDF annotations to Joplin",
   "config": {
     "addonName": "Zotero to Joplin",
-    "addonID": "zotero-joplin@local",
+    "addonID": "zotero-to-joplin@local",
     "addonRef": "zoterojoplin",
     "addonInstance": "ZoteroJoplin",
     "prefsPrefix": "extensions.zotero.zoterojoplin"
   },
-  "author": "Zotero to Joplin contributors",
+  "author": "Hyper4Saken",
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "start": "zotero-plugin serve",
@@ -18,11 +18,11 @@
     "lint:check": "prettier --check . && eslint .",
     "lint:fix": "prettier --write . && eslint . --fix",
     "release": "zotero-plugin release",
-    "test:unit": "tsx scripts/render-sample.ts && tsx scripts/test-joplin-client.ts && tsx scripts/test-sync-utils.ts && tsx scripts/test-pdf-outline.ts && tsx scripts/test-annotation-format.ts && tsx scripts/test-annotation-context-menu.ts && tsx scripts/test-markdown-slug.ts && tsx scripts/test-markdown-export.ts && tsx scripts/test-sync-lifecycle.ts",
+    "test:unit": "tsx scripts/render-sample.ts && tsx scripts/test-logger.ts && tsx scripts/test-joplin-client.ts && tsx scripts/test-sync-utils.ts && tsx scripts/test-target-resolution.ts && tsx scripts/test-zotero-data.ts && tsx scripts/test-pdf-outline.ts && tsx scripts/test-annotation-format.ts && tsx scripts/test-annotation-context-menu.ts && tsx scripts/test-markdown-slug.ts && tsx scripts/test-markdown-export.ts && tsx scripts/test-sync-lifecycle.ts",
     "update-deps": "npm update --save"
   },
   "dependencies": {
-    "zotero-plugin-toolkit": "^6.0.0"
+    "zotero-plugin-toolkit": "^7.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

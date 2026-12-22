@@ -1,19 +1,36 @@
+import { getPref, setPref } from "../utils/prefs";
 import { JoplinClient } from "./joplinClient";
-import { PluginSettings } from "./types";
+import type { NotebookSelection, PickNotebookOptions } from "./notebookPicker";
+import { JoplinStore, PluginSettings } from "./types";
 
 export const ROOT_NOTEBOOK = "Zotero";
-export const GROUPS_NOTEBOOK = "Groups";
+const GROUPS_NOTEBOOK = "Groups";
 
-export interface CollectionNode {
+interface CollectionNode {
   libraryID: number;
   key: string;
   name: string;
 }
 
-export interface TargetDescriptor {
+interface TargetDescriptor {
   segments: string[];
   collectionChain?: CollectionNode[];
   groupName?: string;
+}
+
+export type ResolvedTarget = NotebookSelection;
+
+export interface ResolveExportTargetOptions {
+  store: JoplinStore;
+  settings: PluginSettings;
+  /** Collections selected when the export started. */
+  selectedCollectionIDs?: number[];
+  pickerTitle?: string;
+  pickNotebook?: (
+    options: PickNotebookOptions,
+  ) => Promise<ResolvedTarget | null>;
+  getLastTargetFolderId?: () => string;
+  setLastTargetFolderId?: (folderId: string) => void;
 }
 
 /**
@@ -33,22 +50,40 @@ export function normalizeFixedSegments(value: string): string[] {
 }
 
 /**
- * Return the path and collection chain for the currently selected Zotero
- * collection. Only a single selected collection is accepted; My Library,
- * saved searches, and multi-collection selections return null.
+ * Normalize a notebook path for preference storage: the Zotero root is stored
+ * as "" so the settings input shows it as the default placeholder.
  */
-export function getCurrentCollectionTarget(): TargetDescriptor | null {
+export function normalizeStoredNotebookName(value: string): string {
+  const trimmed = String(value || "").trim();
+  return trimmed === ROOT_NOTEBOOK ? "" : trimmed;
+}
+
+/**
+ * Return the IDs of the collections selected in a Zotero main window.
+ */
+export function getSelectedCollectionIDs(win?: Window): number[] {
   try {
-    const pane: any = (Zotero.getMainWindow() as any)?.ZoteroPane;
-    let selected: any[] = [];
-
+    const pane: any = ((win ?? Zotero.getMainWindow()) as any)?.ZoteroPane;
     if (typeof pane?.getSelectedCollections === "function") {
-      selected = pane.getSelectedCollections(true) || [];
-    } else if (typeof pane?.getSelectedCollection === "function") {
-      const id = pane.getSelectedCollection(true);
-      if (id) selected = [id];
+      return pane.getSelectedCollections(true) || [];
     }
+    if (typeof pane?.getSelectedCollection === "function") {
+      const id = pane.getSelectedCollection(true);
+      return id ? [id] : [];
+    }
+  } catch {
+    // The window may be missing or have no library view.
+  }
+  return [];
+}
 
+/**
+ * Return the path and collection chain for the selected Zotero collection.
+ * Only a single selected collection is accepted; My Library, saved searches,
+ * and multi-collection selections return null.
+ */
+function getCollectionTarget(selected: number[]): TargetDescriptor | null {
+  try {
     if (selected.length !== 1) return null;
     const first = selected[0];
     const collection: any =
@@ -94,10 +129,11 @@ export function getCurrentCollectionTarget(): TargetDescriptor | null {
 
 export function resolveDefaultTarget(
   settings: PluginSettings,
+  selectedCollectionIDs: number[] = getSelectedCollectionIDs(),
 ): TargetDescriptor {
   if (settings.defaultLocationSource === "collections") {
     return (
-      getCurrentCollectionTarget() || {
+      getCollectionTarget(selectedCollectionIDs) || {
         segments: [ROOT_NOTEBOOK],
       }
     );
@@ -109,24 +145,20 @@ export function resolveDefaultTarget(
 }
 
 export async function ensureTarget(
-  client: JoplinClient,
+  store: JoplinStore,
   target: TargetDescriptor,
-): Promise<{ folderId: string; path: string }> {
-  const rootId = await client.ensureFolderChain([ROOT_NOTEBOOK]);
-
+): Promise<ResolvedTarget> {
   if (target.collectionChain?.length) {
-    let parentId = rootId;
-
-    if (target.groupName) {
-      parentId = await client.ensureFolderChain([
-        ROOT_NOTEBOOK,
-        GROUPS_NOTEBOOK,
-        target.groupName,
-      ]);
-    }
+    let parentId = target.groupName
+      ? await store.ensureFolderChain([
+          ROOT_NOTEBOOK,
+          GROUPS_NOTEBOOK,
+          target.groupName,
+        ])
+      : await store.ensureFolderChain([ROOT_NOTEBOOK]);
 
     for (const collection of target.collectionChain) {
-      parentId = await client.ensureCollectionFolder(
+      parentId = await store.ensureCollectionFolder(
         parentId,
         collection.libraryID,
         collection.key,
@@ -140,6 +172,66 @@ export async function ensureTarget(
     };
   }
 
-  const folderId = await client.ensureFolderChain(target.segments);
+  const folderId = await store.ensureFolderChain(target.segments);
   return { folderId, path: target.segments.join("/") };
+}
+
+/**
+ * Create a Joplin store for the given settings and verify connectivity.
+ */
+export async function connectJoplin(
+  settings: PluginSettings,
+  createStore: (settings: PluginSettings) => JoplinStore = (s) =>
+    new JoplinClient(s),
+): Promise<JoplinStore> {
+  const store = createStore(settings);
+  await store.ping();
+  return store;
+}
+
+/**
+ * Resolve the export target folder for an export operation, handling `ask` vs.
+ * `default` location modes, `lastTargetFolderId` persistence, and materializing
+ * newly typed picker paths.
+ */
+export async function resolveExportTarget(
+  options: ResolveExportTargetOptions,
+): Promise<ResolvedTarget | null> {
+  const { store, settings } = options;
+  const readLastFolderId =
+    options.getLastTargetFolderId ??
+    (() => String(getPref("lastTargetFolderId") || ""));
+  const writeLastFolderId =
+    options.setLastTargetFolderId ??
+    ((folderId: string) => setPref("lastTargetFolderId", folderId));
+
+  let target: ResolvedTarget | null;
+
+  if (settings.exportLocationMode === "ask") {
+    if (!options.pickNotebook) {
+      throw new Error("Notebook picker adapter is required in ask mode");
+    }
+    target = await options.pickNotebook({
+      store,
+      title: options.pickerTitle,
+      initialFolderId: String(readLastFolderId() || ""),
+      initialPath: ROOT_NOTEBOOK,
+      showEffectivePath: true,
+    });
+    if (target && !target.folderId) {
+      target = await ensureTarget(store, {
+        segments: normalizeFixedSegments(target.path),
+      });
+    }
+  } else {
+    target = await ensureTarget(
+      store,
+      resolveDefaultTarget(settings, options.selectedCollectionIDs),
+    );
+  }
+
+  if (!target) return null;
+
+  writeLastFolderId(target.folderId);
+  return target;
 }

@@ -1,21 +1,20 @@
 import { config } from "../package.json";
-import { getLocaleID, getString, initLocale } from "./utils/locale";
 import { t } from "./modules/i18n";
 import { handleAnnotationContextMenu } from "./modules/annotationContextMenu";
-import { registerPrefsScripts } from "./modules/preferenceScript";
-import { getSettings, syncZoteroItemsAsDocument } from "./modules/sync";
-import { JoplinClient } from "./modules/joplinClient";
 import { pickNotebook } from "./modules/notebookPicker";
+import { registerPrefsScripts } from "./modules/preferenceScript";
+import { getSettings } from "./modules/settings";
+import { syncZoteroItemsAsDocument } from "./modules/sync";
 import {
-  ROOT_NOTEBOOK,
-  ensureTarget,
-  normalizeFixedSegments,
-  resolveDefaultTarget,
+  ResolvedTarget,
+  connectJoplin,
+  getSelectedCollectionIDs,
+  normalizeStoredNotebookName,
+  resolveExportTarget,
 } from "./modules/target";
-import { appendDebugLog } from "./utils/debugLog";
-import { logInfo, logWarn } from "./utils/logger";
+import { JoplinStore } from "./modules/types";
+import { logDebug, logInfo, logWarn } from "./utils/logger";
 import { clearPref, getPref, setPref } from "./utils/prefs";
-import { createZToolkit } from "./utils/ztoolkit";
 
 const MENU_ID = `${config.addonRef}-itemmenu-sync-to-joplin`;
 const TOOLS_MENU_ID = `${config.addonRef}-toolsmenu`;
@@ -57,8 +56,6 @@ async function onStartup(): Promise<void> {
       Zotero.uiReadyPromise,
     ]);
 
-    initLocale();
-
     // Clean up preferences and cache left by earlier versions.
     try {
       clearPref("noteMap");
@@ -85,8 +82,10 @@ async function onStartup(): Promise<void> {
     // The Zotero root is represented by an empty value so the settings input
     // can show it as the default placeholder.
     try {
-      if (String(getPref("notebookName") || "").trim() === ROOT_NOTEBOOK) {
-        setPref("notebookName", "");
+      const current = String(getPref("notebookName") || "");
+      const normalized = normalizeStoredNotebookName(current);
+      if (normalized !== current) {
+        setPref("notebookName", normalized);
       }
     } catch {
       // Ignore.
@@ -96,15 +95,11 @@ async function onStartup(): Promise<void> {
       Zotero.PreferencePanes.register({
         pluginID: config.addonID,
         src: `${rootURI}content/preferences.xhtml`,
-        label: getString("prefs-title"),
+        label: config.addonName,
         image: `chrome://${config.addonRef}/content/icons/favicon.png`,
       });
     } catch (error) {
-      await appendDebugLog(
-        `PreferencePanes.register failed: ${
-          error instanceof Error ? error.stack || error.message : String(error)
-        }`,
-      );
+      await logDebug("PreferencePanes.register failed", error);
     }
 
     await Promise.all(
@@ -121,57 +116,38 @@ async function onStartup(): Promise<void> {
             config.addonID,
           );
           readerMenuRegistered = true;
-          await appendDebugLog("Reader annotation context menu registered");
+          await logDebug("Reader annotation context menu registered");
         }
       } catch (error) {
-        await appendDebugLog(
-          `Reader annotation context menu registration failed: ${
-            error instanceof Error
-              ? error.stack || error.message
-              : String(error)
-          }`,
+        await logDebug(
+          "Reader annotation context menu registration failed",
+          error,
         );
       }
     }
 
     addon.data.initialized = true;
-    await appendDebugLog("Plugin startup complete");
+    await logDebug("Plugin startup complete");
   } catch (error) {
-    await appendDebugLog(
-      `onStartup failed: ${
-        error instanceof Error ? error.stack || error.message : String(error)
-      }`,
-    );
+    await logDebug("onStartup failed", error);
     throw error;
   }
 }
 
-async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
-  try {
-    win.MozXULElement.insertFTLIfNeeded(`${config.addonRef}-mainWindow.ftl`);
-  } catch (error) {
-    await appendDebugLog(
-      `insertFTLIfNeeded failed: ${
-        error instanceof Error ? error.stack || error.message : String(error)
-      }`,
-    );
-  }
-
+async function onMainWindowLoad(_win: _ZoteroTypes.MainWindow): Promise<void> {
   if (menuRegistered) return;
 
   const itemMenus = [
     {
       menuType: "menuitem" as const,
-      l10nID: getLocaleID("menuitem-export-content"),
       icon: MENU_ICON,
       darkIcon: MENU_ICON,
       onShowing: (_event: Event, context: any) => {
-        const label = t("menu.export");
-        context.menuElem?.setAttribute("label", label);
-        context.menuElem?.removeAttribute("data-l10n-id");
+        context.menuElem?.setAttribute("label", t("menu.export"));
         context.setIcon?.(MENU_ICON, MENU_ICON);
       },
-      onCommand: () => addon.hooks.onExportContent(),
+      onCommand: (event: Event, context: any) =>
+        addon.hooks.onExportContent(event, context),
     },
   ];
 
@@ -183,13 +159,9 @@ async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
       menus: itemMenus,
     });
     menuRegistered = true;
-    await appendDebugLog("Item context menu registered");
+    await logDebug("Item context menu registered");
   } catch (error) {
-    await appendDebugLog(
-      `Item menu registration failed: ${
-        error instanceof Error ? error.stack || error.message : String(error)
-      }`,
-    );
+    await logDebug("Item menu registration failed", error);
   }
 
   // Also expose the commands under Tools, which is useful when the item
@@ -201,13 +173,9 @@ async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
       target: "main/menubar/tools",
       menus: itemMenus,
     });
-    await appendDebugLog("Tools menu registered");
+    await logDebug("Tools menu registered");
   } catch (error) {
-    await appendDebugLog(
-      `Tools menu registration failed: ${
-        error instanceof Error ? error.stack || error.message : String(error)
-      }`,
-    );
+    await logDebug("Tools menu registration failed", error);
   }
 }
 
@@ -239,11 +207,22 @@ function onShutdown(): void {
   delete Zotero[config.addonInstance];
 }
 
-async function onExportContent(): Promise<void> {
-  const win = Zotero.getMainWindow();
+/**
+ * Export the items the menu was opened for. Zotero 11 can have several main
+ * windows and library tabs, so the selection is taken from the menu's own
+ * window, before anything is awaited.
+ */
+async function onExportContent(event?: Event, context?: any): Promise<void> {
+  const win = ((event?.target as Element | null)?.ownerDocument?.defaultView ??
+    Zotero.getMainWindow()) as _ZoteroTypes.MainWindow | null;
   if (!win) return;
 
-  const selected = win.ZoteroPane.getSelectedItems();
+  const selected: Zotero.Item[] = (
+    context?.items ??
+    win.ZoteroPane?.getSelectedItems() ??
+    []
+  ).filter(Boolean);
+  const selectedCollectionIDs = getSelectedCollectionIDs(win);
   if (!selected.length) {
     new ztoolkit.ProgressWindow(config.addonName)
       .createLine({
@@ -270,29 +249,18 @@ async function onExportContent(): Promise<void> {
     return;
   }
 
-  let target: { folderId: string; path: string } | null;
+  let store: JoplinStore;
+  let target: ResolvedTarget | null;
 
   try {
-    if (settings.exportLocationMode === "ask") {
-      target = await pickNotebook({
-        settings,
-        title: t("picker.exportTitle"),
-        initialFolderId: String(getPref("lastTargetFolderId") || ""),
-        initialPath: ROOT_NOTEBOOK,
-        showEffectivePath: true,
-      });
-      if (target && !target.folderId) {
-        const client = new JoplinClient(settings);
-        await client.ping();
-        target = await ensureTarget(client, {
-          segments: normalizeFixedSegments(target.path),
-        });
-      }
-    } else {
-      const client = new JoplinClient(settings);
-      await client.ping();
-      target = await ensureTarget(client, resolveDefaultTarget(settings));
-    }
+    store = await connectJoplin(settings);
+    target = await resolveExportTarget({
+      store,
+      settings,
+      selectedCollectionIDs,
+      pickerTitle: t("picker.exportTitle"),
+      pickNotebook,
+    });
   } catch (error) {
     const message =
       error instanceof Error
@@ -310,7 +278,6 @@ async function onExportContent(): Promise<void> {
 
   if (!target) return;
   await logInfo(`Export target: ${target.path}`);
-  setPref("lastTargetFolderId", target.folderId);
 
   const progressWindow = new ztoolkit.ProgressWindow(config.addonName, {
     closeOnClick: false,
@@ -324,13 +291,13 @@ async function onExportContent(): Promise<void> {
     .show();
 
   try {
-    const summary = await syncZoteroItemsAsDocument(
-      selected,
-      target.folderId,
-      (message, progress) => {
+    const summary = await syncZoteroItemsAsDocument(selected, target.folderId, {
+      store,
+      settings,
+      onProgress: (message, progress) => {
         progressWindow.changeLine({ text: message, progress });
       },
-    );
+    });
 
     let text = t("summary.done", {
       created: summary.created,

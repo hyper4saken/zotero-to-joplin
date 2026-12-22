@@ -12,7 +12,7 @@
     "zotero": {
       "id": "__addonID__",
       "strict_min_version": "8.0",
-      "strict_max_version": "10.*"
+      "strict_max_version": "11.*"
     }
   }
 }

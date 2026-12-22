@@ -1,26 +1,35 @@
-import {
-  DEFAULT_ANNOTATION_FORMAT,
-  isAnnotationFormatTag,
-  sanitizeCodeLanguage,
-} from "./annotationFormat";
+import { DEFAULT_ANNOTATION_FORMAT } from "./annotationFormat";
 import { MessageKey, t } from "./i18n";
-import { annotationUrl } from "./links";
 import { HeadingSlugTracker, scanMarkdownHeadings } from "./markdownSlug";
+import {
+  BUILT_IN_COLOR_LABELS,
+  BuiltInColorLabelSpec,
+  DEFAULT_COLOR_LABELS,
+  normalizeColorKey,
+  normalizeColorLabels,
+} from "./settings";
 import {
   AnnotationData,
   AnnotationOutline,
   AttachmentData,
   CreatorInfo,
   ItemData,
-  NoteKind,
   PluginSettings,
 } from "./types";
 
+function collapseNewlines(text: string, trim = true): string {
+  const singleLine = String(text ?? "").replace(/\r?\n/g, " ");
+  return trim ? singleLine.trim() : singleLine;
+}
+
+function pushSeparator(lines: string[]): void {
+  lines.push("---", "");
+}
+
 function escapeLinkText(text: string): string {
-  return String(text || "")
+  return collapseNewlines(text, false)
     .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]")
-    .replace(/\r?\n/g, " ");
+    .replace(/\]/g, "\\]");
 }
 
 function formatAuthors(creators: CreatorInfo[]): string {
@@ -63,14 +72,11 @@ function codeFenceFor(body: string): string {
 
 function renderAnnotationText(annotation: AnnotationData): string {
   const format = annotation.format ?? DEFAULT_ANNOTATION_FORMAT;
-  if (format.kind === "plain") {
-    return normalizePlainBody(annotation.text);
-  }
   if (format.kind === "code") {
     const body = normalizeCodeBody(annotation.text);
     if (!body) return "";
     const fence = codeFenceFor(body);
-    const language = sanitizeCodeLanguage(format.language);
+    const language = format.language ?? "";
     return [`${fence}${language}`, body, fence].join("\n");
   }
   return quote(annotation.text);
@@ -80,68 +86,12 @@ function inlineCode(value: string): string {
   return `\`${String(value).replace(/`/g, "'")}\``;
 }
 
-/**
- * Built-in default semantic Color Label mappings keyed by normalized lowercase
- * `#hex` color, used when `colorLabels` is unset (`undefined`).
- */
-export const DEFAULT_COLOR_LABELS: Readonly<Record<string, string>> =
-  Object.freeze({
-    "#ffd400": "Important Concept",
-    "#5fb236": "Definition",
-    "#2ea8e5": "Example",
-    "#ff6666": "Question / Problem",
-  });
-
-/**
- * Normalize an Annotation Color string for case-insensitive lookup, adding a
- * leading `#` when the trimmed value is an unprefixed hex code.
- */
-export function normalizeColorKey(color: string): string {
-  const trimmed = String(color ?? "")
-    .trim()
-    .toLowerCase();
-  if (!trimmed) return "";
-  if (/^[0-9a-f]{3,8}$/.test(trimmed)) {
-    return `#${trimmed}`;
-  }
-  return trimmed;
-}
-
-/**
- * Parse a `colorLabels` preference value into a normalized color-to-label map,
- * safely ignoring malformed JSON or invalid entries.
- */
-export function parseColorLabels(
-  raw: unknown,
-  onInvalid?: (reason: string) => void,
-): Record<string, string> {
-  if (raw === undefined || raw === null) return {};
-
-  let parsed: unknown = raw;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch (error) {
-      onInvalid?.(error instanceof Error ? error.message : String(error));
-      return {};
-    }
-  }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    onInvalid?.("colorLabels must be a JSON object");
-    return {};
-  }
-
-  const labels: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    const normalizedKey = normalizeColorKey(key);
-    if (!normalizedKey || typeof value !== "string") continue;
-    const label = value.trim();
-    if (!label) continue;
-    labels[normalizedKey] = label;
-  }
-  return labels;
+function annotationUrl(
+  attachment: AttachmentData,
+  annotation: AnnotationData,
+): string {
+  const page = annotation.pageIndex >= 0 ? annotation.pageIndex + 1 : 1;
+  return `${attachment.uri}?page=${page}&annotation=${annotation.key}`;
 }
 
 const NOTE_CONTENT_HEADING_LEVEL = 4;
@@ -179,44 +129,19 @@ function nestNoteHeadings(
 }
 
 function getAnnotationOutline(annotation: AnnotationData): AnnotationOutline {
-  if (annotation.outline) {
-    return {
-      chapter: annotation.outline.chapter?.trim() || undefined,
-      section: annotation.outline.section?.trim() || undefined,
-      context: annotation.outline.context?.trim() || undefined,
-    };
-  }
-  const legacyChapter = annotation.chapter?.trim();
-  return legacyChapter ? { chapter: legacyChapter } : {};
+  if (!annotation.outline) return {};
+  return {
+    chapter: annotation.outline.chapter?.trim() || undefined,
+    section: annotation.outline.section?.trim() || undefined,
+    context: annotation.outline.context?.trim() || undefined,
+  };
 }
 
-function normalizeColorMap(
-  raw: Record<string, string> | undefined,
-): Record<string, string> {
-  if (raw === undefined) return { ...DEFAULT_COLOR_LABELS };
-  const map: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    const normalizedKey = normalizeColorKey(key);
-    const label = typeof value === "string" ? value.trim() : "";
-    if (normalizedKey && label) {
-      map[normalizedKey] = label;
-    }
-  }
-  return map;
-}
+const WHITE_RGB: readonly [number, number, number] = [255, 255, 255];
 
-interface BadgeColors {
-  backgroundColor: string;
-  color: string;
-}
-
-const DEFAULT_BADGE_COLORS: Readonly<Record<string, BadgeColors>> =
-  Object.freeze({
-    "#ffd400": { backgroundColor: "#fff4bf", color: "#8a6500" },
-    "#5fb236": { backgroundColor: "#e3f4dc", color: "#347b25" },
-    "#2ea8e5": { backgroundColor: "#e0f2fc", color: "#176b9a" },
-    "#ff6666": { backgroundColor: "#ffe5e5", color: "#b52e2e" },
-  });
+const BUILT_IN_COLOR_BY_HEX = new Map<string, BuiltInColorLabelSpec>(
+  BUILT_IN_COLOR_LABELS.map((spec) => [spec.hex, spec]),
+);
 
 const STRICT_CSS_HEX_RE =
   /^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
@@ -278,27 +203,31 @@ function contrastRatio(
   return (Math.max(lBg, lFg) + 0.05) / (Math.min(lBg, lFg) + 0.05);
 }
 
-function resolveBadgeColors(rawColor: string): BadgeColors | null {
+interface ResolvedHeadingColor {
+  color: string;
+  canonicalHex: string;
+}
+
+function resolveCategoryHeadingColor(
+  rawColor: string,
+): ResolvedHeadingColor | null {
   const parsed = parseStrictCssHex(rawColor);
   if (!parsed) return null;
 
   const { r, g, b, a } = parsed;
+  const opaqueHex = formatRgbHex(r, g, b);
+  const canonicalHex =
+    a === 255 ? opaqueHex : `${opaqueHex}${a.toString(16).padStart(2, "0")}`;
+
   if (a === 255) {
-    const reference = DEFAULT_BADGE_COLORS[formatRgbHex(r, g, b)];
-    if (reference) return reference;
+    const reference = BUILT_IN_COLOR_BY_HEX.get(opaqueHex)?.headingColor;
+    if (reference) return { color: reference, canonicalHex };
   }
 
   const alpha = a / 255;
   const rComp = compositeOverWhite(r, alpha);
   const gComp = compositeOverWhite(g, alpha);
   const bComp = compositeOverWhite(b, alpha);
-
-  const bg: [number, number, number] = [
-    Math.round(rComp * 0.16 + 255 * 0.84),
-    Math.round(gComp * 0.16 + 255 * 0.84),
-    Math.round(bComp * 0.16 + 255 * 0.84),
-  ];
-  const backgroundColor = formatRgbHex(bg[0], bg[1], bg[2]);
 
   for (let step = 9; step >= 0; step--) {
     const factor = step / 20;
@@ -307,15 +236,12 @@ function resolveBadgeColors(rawColor: string): BadgeColors | null {
       Math.round(gComp * factor),
       Math.round(bComp * factor),
     ];
-    if (contrastRatio(bg, fg) >= 4.5) {
-      return {
-        backgroundColor,
-        color: formatRgbHex(fg[0], fg[1], fg[2]),
-      };
+    if (contrastRatio(WHITE_RGB, fg) >= 4.5) {
+      return { color: formatRgbHex(fg[0], fg[1], fg[2]), canonicalHex };
     }
   }
 
-  return { backgroundColor, color: "#000000" };
+  return { color: "#000000", canonicalHex };
 }
 
 function escapeHtml(text: string): string {
@@ -328,11 +254,6 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-const TYPE_BADGE_COLORS: BadgeColors = Object.freeze({
-  backgroundColor: "#f1f3f5",
-  color: "#495057",
-});
-
 const ANNOTATION_TYPE_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> =
   Object.freeze({
     underline: "doc.annotationType.underline",
@@ -341,23 +262,7 @@ const ANNOTATION_TYPE_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> =
     ink: "doc.annotationType.ink",
   });
 
-function formatPillBadge(label: string, colors: BadgeColors): string {
-  return `<span style="display:inline-block;background-color:${colors.backgroundColor};color:${colors.color};border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">${escapeHtml(label)}</span>`;
-}
-
-function formatCategoryBadge(
-  annotation: AnnotationData,
-  colorMap: Record<string, string>,
-): string {
-  const color = String(annotation.color || "").trim();
-  if (!color) return "";
-  const badgeColors = resolveBadgeColors(color);
-  if (!badgeColors) return "";
-  const label = colorMap[normalizeColorKey(color)] || color;
-  return formatPillBadge(label, badgeColors);
-}
-
-function formatTypeBadge(annotation: AnnotationData): string {
+function getAnnotationTypeLabel(annotation: AnnotationData): string {
   const normalizedType = String(annotation.type || "")
     .trim()
     .toLowerCase();
@@ -367,19 +272,25 @@ function formatTypeBadge(annotation: AnnotationData): string {
   )
     ? ANNOTATION_TYPE_MESSAGE_KEYS[normalizedType]
     : undefined;
-  if (!key) return "";
-  return formatPillBadge(t(key), TYPE_BADGE_COLORS);
+  return key ? t(key) : "";
 }
 
-function formatAnnotationMetadataLine(
+function renderCompactAnnotationMeta(
+  attachment: AttachmentData,
   annotation: AnnotationData,
-  colorMap: Record<string, string>,
 ): string {
-  const badges = [
-    formatCategoryBadge(annotation, colorMap),
-    formatTypeBadge(annotation),
+  const pageDisplay = getAnnotationPageInfo(annotation)?.display;
+  const pageText = pageDisplay
+    ? `📄 ${t("doc.pageShortPrefix")} ${pageDisplay}`
+    : "";
+  const typeText = getAnnotationTypeLabel(annotation);
+  const link = annotationUrl(attachment, annotation);
+  const parts = [
+    pageText ? escapeHtml(pageText) : "",
+    typeText ? escapeHtml(typeText) : "",
+    `[${t("doc.openInZoteroArrow")}](${link})`,
   ].filter(Boolean);
-  return badges.join(" ");
+  return `<small>${parts.join(" · ")}</small>`;
 }
 
 function formatCommentLines(comment: string): string[] {
@@ -397,55 +308,114 @@ function formatCommentLines(comment: string): string[] {
   return lines;
 }
 
+function startsWithMarkdownBlock(line: string): boolean {
+  return (
+    /^ {0,3}#{1,6}(?:\s|$)/.test(line) ||
+    /^ {0,3}`{3,}[^`]*$/.test(line) ||
+    /^ {0,3}~{3,}/.test(line) ||
+    /^ {0,3}>/.test(line) ||
+    /^ {0,3}[-*+]\s/.test(line) ||
+    /^ {0,3}\d{1,9}[.)]\s/.test(line) ||
+    /^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/.test(line) ||
+    /^(?: {4}|\t)/.test(line)
+  );
+}
+
+function formatNumberedPlainBody(num: string, plainBody: string): string[] {
+  const plainLines = plainBody.split(/\r?\n/);
+  const firstLine = plainLines[0];
+
+  if (startsWithMarkdownBlock(firstLine)) {
+    return [`**${num}.**`, "", ...plainLines];
+  }
+
+  const leadingBold = firstLine.match(
+    /^ {0,3}\*\*(?!\*|\s)((?:(?!\*\*).)+?)(?<!\s)\*\*(.*)$/,
+  );
+  if (leadingBold) {
+    return [
+      `**${num}. ${leadingBold[1]}**${leadingBold[2]}`,
+      ...plainLines.slice(1),
+    ];
+  }
+
+  return [`**${num}.** ${firstLine}`, ...plainLines.slice(1)];
+}
+
+function renderNonInlineAnnotationBody(
+  annotation: AnnotationData,
+  settings: PluginSettings,
+  imageMarkdownByKey?: ReadonlyMap<string, string>,
+): string[] {
+  if (annotation.type === "image" || annotation.type === "ink") {
+    if (!annotation.imageDataUri || !settings.includeImages) {
+      return [];
+    }
+    const resolved = imageMarkdownByKey?.get(annotation.key);
+    return [
+      resolved !== undefined
+        ? resolved
+        : `![${t("doc.imageAlt")}]({{ZOTERO_JOPLIN_IMAGE:${annotation.key}}})`,
+    ];
+  }
+  const rendered = annotation.text ? renderAnnotationText(annotation) : "";
+  return rendered ? rendered.split(/\r?\n/) : [];
+}
+
 function renderAnnotation(
   attachment: AttachmentData,
   annotation: AnnotationData,
   settings: PluginSettings,
   outline: AnnotationOutline,
-  colorMap: Record<string, string>,
+  index: number,
+  slugTracker?: HeadingSlugTracker,
+  imageMarkdownByKey?: ReadonlyMap<string, string>,
 ): string[] {
   const lines: string[] = [];
+  const num = String(index + 1).padStart(2, "0");
+  const format = annotation.format ?? DEFAULT_ANNOTATION_FORMAT;
+  const contextText = outline.context ? collapseNewlines(outline.context) : "";
+  const headingPrefix = contextText
+    ? `**${num}. ${contextText}**`
+    : `**${num}.**`;
+  const isImageLike = annotation.type === "image" || annotation.type === "ink";
 
-  if (outline.context) {
-    lines.push(`**${outline.context.replace(/\r?\n/g, " ")}**`, "");
-  }
-
-  if (annotation.type === "image" || annotation.type === "ink") {
-    if (annotation.imageDataUri && settings.includeImages) {
-      lines.push(
-        `![${t("doc.imageAlt")}]({{ZOTERO_JOPLIN_IMAGE:${annotation.key}}})`,
-      );
+  if (!isImageLike && annotation.text && format.kind === "plain") {
+    const plainBody = normalizePlainBody(annotation.text);
+    const bodyLines = plainBody
+      ? contextText
+        ? [headingPrefix, "", ...plainBody.split("\n")]
+        : formatNumberedPlainBody(num, plainBody)
+      : [headingPrefix];
+    if (slugTracker && plainBody) {
+      for (const heading of scanMarkdownHeadings(bodyLines)) {
+        slugTracker.register(heading.text);
+      }
     }
-  } else if (annotation.text) {
-    const rendered = renderAnnotationText(annotation);
-    if (rendered) {
-      lines.push(...rendered.split(/\r?\n/));
+    lines.push(...bodyLines);
+  } else {
+    lines.push(headingPrefix);
+    const bodyLines = renderNonInlineAnnotationBody(
+      annotation,
+      settings,
+      imageMarkdownByKey,
+    );
+    if (bodyLines.length) {
+      lines.push("", ...bodyLines);
     }
   }
 
-  const link = annotationUrl(attachment, annotation);
-  if (lines.length && lines[lines.length - 1] !== "") {
-    lines.push("");
-  }
-  lines.push(`[${t("doc.openAnnotationInZotero")}](${link})`);
-
-  const metadataLine = formatAnnotationMetadataLine(annotation, colorMap);
-  if (metadataLine) {
-    lines.push("", metadataLine);
-  }
+  lines.push("", renderCompactAnnotationMeta(attachment, annotation));
 
   const commentLines = formatCommentLines(annotation.comment);
   if (commentLines.length) {
     lines.push("", ...commentLines);
   }
 
-  const userTags = annotation.tags.filter(
-    (tag) => !isAnnotationFormatTag(String(tag).trim()),
-  );
-  if (userTags.length) {
+  if (annotation.tags.length) {
     lines.push(
       "",
-      `${t("doc.tagsInline")}: ${userTags
+      `${t("doc.tagsInline")}: ${annotation.tags
         .map((tag) => inlineCode(tag))
         .join(", ")}`,
     );
@@ -455,105 +425,458 @@ function renderAnnotation(
   return lines;
 }
 
-function annotationPageLabel(annotation: AnnotationData): string {
-  const pageLabel = annotation.pageLabel?.trim();
-  if (pageLabel) return `${t("doc.pagePrefix")} ${pageLabel}`;
-  if (annotation.pageIndex >= 0) {
-    return `${t("doc.pagePrefix")} ${annotation.pageIndex + 1}`;
-  }
-  return t("doc.unknownPage");
+interface AnnotationPageInfo {
+  numericOrder: number | null;
+  display: string;
 }
 
-function annotationPageKey(annotation: AnnotationData): string {
-  if (annotation.pageIndex >= 0) return `index:${annotation.pageIndex}`;
+function getAnnotationPageInfo(
+  annotation: AnnotationData,
+): AnnotationPageInfo | null {
   const pageLabel = annotation.pageLabel?.trim();
-  if (pageLabel) return `label:${pageLabel}`;
-  return "unknown";
+  if (annotation.pageIndex >= 0) {
+    return {
+      numericOrder: annotation.pageIndex,
+      display: pageLabel || String(annotation.pageIndex + 1),
+    };
+  }
+  if (pageLabel) {
+    return {
+      numericOrder: /^\d+$/.test(pageLabel)
+        ? Number.parseInt(pageLabel, 10) - 1
+        : null,
+      display: pageLabel,
+    };
+  }
+  return null;
+}
+
+function computePageRangeLabel(annotations: AnnotationData[]): string {
+  let firstPageInfo: AnnotationPageInfo | null = null;
+  let lastPageInfo: AnnotationPageInfo | null = null;
+  let minNumeric: { order: number; display: string } | null = null;
+  let maxNumeric: { order: number; display: string } | null = null;
+  let allNumeric = true;
+
+  for (const annotation of annotations) {
+    const info = getAnnotationPageInfo(annotation);
+    if (!info) continue;
+    firstPageInfo ??= info;
+    lastPageInfo = info;
+    if (info.numericOrder === null) {
+      allNumeric = false;
+      continue;
+    }
+    const numericEntry = { order: info.numericOrder, display: info.display };
+    if (!minNumeric || numericEntry.order < minNumeric.order) {
+      minNumeric = numericEntry;
+    }
+    if (!maxNumeric || numericEntry.order >= maxNumeric.order) {
+      maxNumeric = numericEntry;
+    }
+  }
+
+  if (!firstPageInfo || !lastPageInfo) return "";
+  const startDisplay =
+    allNumeric && minNumeric ? minNumeric.display : firstPageInfo.display;
+  const endDisplay =
+    allNumeric && maxNumeric ? maxNumeric.display : lastPageInfo.display;
+  if (startDisplay === endDisplay) {
+    return t("doc.pageSingle", { page: startDisplay });
+  }
+  return t("doc.pageRange", { start: startDisplay, end: endDisplay });
+}
+
+function formatAnnotationCount(count: number): string {
+  return count === 1
+    ? t("doc.annotationCountSingular", { count })
+    : t("doc.annotationCountPlural", { count });
+}
+
+function formatSectionSubtitle(annotations: AnnotationData[]): string {
+  const pageRange = computePageRangeLabel(annotations);
+  const countText = formatAnnotationCount(annotations.length);
+  const summary = pageRange ? `${pageRange} · ${countText}` : countText;
+  return `<small>${escapeHtml(summary)}</small>`;
+}
+
+interface SectionGroup {
+  title: string;
+  annotations: AnnotationData[];
+}
+
+interface ChapterGroup {
+  title: string;
+  sections: SectionGroup[];
+  allAnnotations: AnnotationData[];
+}
+
+interface AttachmentSections {
+  chapters: ChapterGroup[];
+  unassigned: AnnotationData[];
+}
+
+function groupAttachmentSections(
+  annotations: AnnotationData[],
+): AttachmentSections {
+  const chapters: ChapterGroup[] = [];
+  const unassigned: AnnotationData[] = [];
+
+  let currentChapter: ChapterGroup | null = null;
+  let currentSection: SectionGroup | null = null;
+
+  for (const annotation of annotations) {
+    const outline = getAnnotationOutline(annotation);
+    const rawChapter = outline.chapter ? collapseNewlines(outline.chapter) : "";
+    const rawSection = outline.section ? collapseNewlines(outline.section) : "";
+
+    if (!rawChapter && !rawSection) {
+      unassigned.push(annotation);
+      continue;
+    }
+
+    const chapterTitle = rawChapter || rawSection;
+    const sectionTitle = rawChapter ? rawSection : "";
+
+    if (!currentChapter || currentChapter.title !== chapterTitle) {
+      currentChapter = {
+        title: chapterTitle,
+        sections: [],
+        allAnnotations: [],
+      };
+      chapters.push(currentChapter);
+      currentSection = null;
+    }
+
+    if (!currentSection || currentSection.title !== sectionTitle) {
+      currentSection = {
+        title: sectionTitle,
+        annotations: [],
+      };
+      currentChapter.sections.push(currentSection);
+    }
+
+    currentSection.annotations.push(annotation);
+    currentChapter.allAnnotations.push(annotation);
+  }
+
+  return { chapters, unassigned };
+}
+
+interface CategoryDescriptor {
+  key: string;
+  heading: string;
+  icon: string;
+  color: string;
+  colorRank: number;
+  colorSortKey: string;
+  priority: number;
+  isUncategorized: boolean;
+}
+
+type BuiltInCategorySpec = Omit<
+  BuiltInColorLabelSpec,
+  "hex" | "defaultLabel" | "headingColor"
+> & {
+  readonly hex?: string;
+};
+
+const NEUTRAL_CATEGORY_COLOR = "#495057";
+
+const QUOTE_CATEGORY_SPEC: BuiltInCategorySpec = {
+  key: "quote",
+  icon: "❝",
+  headingKey: "doc.categoryHeading.quote",
+  priority: 4,
+  aliases: ["quote", "quotes"],
+};
+
+const BUILT_IN_CATEGORY_BY_ALIAS = new Map<string, BuiltInCategorySpec>(
+  [...BUILT_IN_COLOR_LABELS, QUOTE_CATEGORY_SPEC].flatMap((spec) =>
+    spec.aliases.map((alias) => [alias, spec] as const),
+  ),
+);
+
+const COLOR_RANK_DEFAULT = 0;
+const COLOR_RANK_FALLBACK = 1;
+const COLOR_RANK_CUSTOM = 2;
+const COLOR_RANK_NONE = 3;
+
+function buildBuiltInDescriptor(
+  spec: BuiltInCategorySpec,
+  color: string,
+  colorRank: number,
+  colorSortKey: string,
+): CategoryDescriptor {
+  return {
+    key: `builtin:${spec.key}`,
+    heading: t(spec.headingKey),
+    icon: spec.icon,
+    color,
+    colorRank,
+    colorSortKey,
+    priority: spec.priority,
+    isUncategorized: false,
+  };
+}
+
+function hasHigherColorPrecedence(
+  candidate: CategoryDescriptor,
+  current: CategoryDescriptor,
+): boolean {
+  if (candidate.colorRank !== current.colorRank) {
+    return candidate.colorRank < current.colorRank;
+  }
+  return candidate.colorSortKey < current.colorSortKey;
+}
+
+function resolveAnnotationCategory(
+  annotation: AnnotationData,
+  colorMap: Readonly<Record<string, string>>,
+): CategoryDescriptor {
+  const rawColor = String(annotation.color || "").trim();
+  const resolvedHeadingColor = rawColor
+    ? resolveCategoryHeadingColor(rawColor)
+    : null;
+  if (resolvedHeadingColor) {
+    const normColor = normalizeColorKey(rawColor);
+    const mappedLabel = colorMap[normColor];
+    if (mappedLabel) {
+      const builtIn = BUILT_IN_CATEGORY_BY_ALIAS.get(
+        mappedLabel.trim().toLowerCase(),
+      );
+      if (builtIn) {
+        const isCanonicalDefault =
+          builtIn.hex === resolvedHeadingColor.canonicalHex;
+        return buildBuiltInDescriptor(
+          builtIn,
+          resolvedHeadingColor.color,
+          isCanonicalDefault ? COLOR_RANK_DEFAULT : COLOR_RANK_CUSTOM,
+          resolvedHeadingColor.canonicalHex,
+        );
+      }
+      const cleanLabel = collapseNewlines(mappedLabel);
+      return {
+        key: `custom:${normColor}:${cleanLabel}`,
+        heading: cleanLabel,
+        icon: BUILT_IN_COLOR_BY_HEX.get(normColor)?.icon || "",
+        color: resolvedHeadingColor.color,
+        colorRank: COLOR_RANK_CUSTOM,
+        colorSortKey: resolvedHeadingColor.canonicalHex,
+        priority: 10,
+        isUncategorized: false,
+      };
+    }
+  }
+
+  const format = annotation.format ?? DEFAULT_ANNOTATION_FORMAT;
+  if (format.kind === "quote") {
+    return buildBuiltInDescriptor(
+      QUOTE_CATEGORY_SPEC,
+      NEUTRAL_CATEGORY_COLOR,
+      COLOR_RANK_FALLBACK,
+      "",
+    );
+  }
+
+  return {
+    key: "uncategorized",
+    heading: t("doc.uncategorizedHeading"),
+    icon: "📝",
+    color: NEUTRAL_CATEGORY_COLOR,
+    colorRank: COLOR_RANK_NONE,
+    colorSortKey: "",
+    priority: 20,
+    isUncategorized: true,
+  };
+}
+
+interface CategoryGroup {
+  descriptor: CategoryDescriptor;
+  annotations: AnnotationData[];
+}
+
+function groupByCategory(
+  annotations: AnnotationData[],
+  colorMap: Readonly<Record<string, string>>,
+): CategoryGroup[] {
+  const groupsByKey = new Map<string, CategoryGroup>();
+
+  for (const annotation of annotations) {
+    const descriptor = resolveAnnotationCategory(annotation, colorMap);
+    let group = groupsByKey.get(descriptor.key);
+    if (!group) {
+      group = { descriptor, annotations: [] };
+      groupsByKey.set(descriptor.key, group);
+    } else if (hasHigherColorPrecedence(descriptor, group.descriptor)) {
+      group.descriptor = descriptor;
+    }
+    group.annotations.push(annotation);
+  }
+
+  return [...groupsByKey.values()].sort(
+    (a, b) => a.descriptor.priority - b.descriptor.priority,
+  );
 }
 
 interface AttachmentTocEntry {
-  kind: "chapter" | "section";
+  kind: "chapter" | "section" | "unassigned";
   title: string;
-  lineIndex: number;
-  hasChapter: boolean;
+  slug: string;
 }
 
 interface RenderedAttachment {
   attachmentTitle: string;
-  attachmentHeadingLine: number;
+  attachmentSlug: string;
   lines: string[];
   tocEntries: AttachmentTocEntry[];
   hasOutlines: boolean;
 }
 
+function renderCategoryList(
+  attachment: AttachmentData,
+  annotations: AnnotationData[],
+  settings: PluginSettings,
+  colorMap: Readonly<Record<string, string>>,
+  slugTracker?: HeadingSlugTracker,
+  imageMarkdownByKey?: ReadonlyMap<string, string>,
+): string[] {
+  const lines: string[] = [];
+  const groups = groupByCategory(annotations, colorMap);
+  const hasCategorized = groups.some(
+    (group) => !group.descriptor.isUncategorized,
+  );
+
+  for (const group of groups) {
+    const showHeading = !group.descriptor.isUncategorized || hasCategorized;
+    if (showHeading) {
+      const iconPrefix = group.descriptor.icon
+        ? `${group.descriptor.icon} `
+        : "";
+      lines.push(
+        `<h5 style="color:${group.descriptor.color};">${iconPrefix}${escapeHtml(group.descriptor.heading)} · ${group.annotations.length}</h5>`,
+        "",
+      );
+    }
+
+    group.annotations.forEach((annotation, index) => {
+      lines.push(
+        ...renderAnnotation(
+          attachment,
+          annotation,
+          settings,
+          getAnnotationOutline(annotation),
+          index,
+          slugTracker,
+          imageMarkdownByKey,
+        ),
+      );
+    });
+  }
+
+  return lines;
+}
+
 function renderAttachment(
   attachment: AttachmentData,
+  sections: AttachmentSections,
   settings: PluginSettings,
-  colorMap: Record<string, string>,
-): RenderedAttachment | null {
-  if (!attachment.annotations.length) return null;
+  colorMap: Readonly<Record<string, string>>,
+  slugTracker?: HeadingSlugTracker,
+  imageMarkdownByKey?: ReadonlyMap<string, string>,
+): RenderedAttachment {
   const lines: string[] = [];
+  const registerSlug = (text: string): string =>
+    slugTracker ? slugTracker.register(text) : "";
   const attachmentTitle = attachment.title || t("doc.pdfFallback");
-  const attachmentHeadingLine = lines.length;
-  lines.push(`### [${escapeLinkText(attachmentTitle)}](${attachment.uri})`, "");
+  const attachmentHeadingText = `[${escapeLinkText(attachmentTitle)}](${attachment.uri})`;
+  const attachmentSlug = registerSlug(attachmentHeadingText);
+  lines.push(`### ${attachmentHeadingText}`, "");
+  pushSeparator(lines);
 
   const tocEntries: AttachmentTocEntry[] = [];
-  let currentChapter = "";
-  let currentSection = "";
-  let currentPageKey = "";
+  const { chapters, unassigned } = sections;
 
-  for (const annotation of attachment.annotations) {
-    const outline = getAnnotationOutline(annotation);
-    const chapter = outline.chapter ?? "";
-    const section = outline.section ?? "";
-    const pageKey = annotationPageKey(annotation);
-
-    if (chapter !== currentChapter) {
-      currentChapter = chapter;
-      currentSection = "";
-      currentPageKey = "";
-      if (chapter) {
-        tocEntries.push({
-          kind: "chapter",
-          title: chapter.replace(/\r?\n/g, " "),
-          lineIndex: lines.length,
-          hasChapter: true,
-        });
-        lines.push(`#### ${chapter.replace(/\r?\n/g, " ")}`, "");
-      }
+  chapters.forEach((chapter, chapterIdx) => {
+    if (chapterIdx > 0) {
+      pushSeparator(lines);
     }
+    tocEntries.push({
+      kind: "chapter",
+      title: chapter.title,
+      slug: registerSlug(chapter.title),
+    });
+    lines.push(
+      `#### ${chapter.title}`,
+      "",
+      formatSectionSubtitle(chapter.allAnnotations),
+      "",
+    );
 
-    if (section !== currentSection) {
-      currentSection = section;
-      currentPageKey = "";
-      if (section) {
+    chapter.sections.forEach((section, sectionIdx) => {
+      if (sectionIdx > 0) {
+        pushSeparator(lines);
+      }
+      if (section.title) {
         tocEntries.push({
           kind: "section",
-          title: section.replace(/\r?\n/g, " "),
-          lineIndex: lines.length,
-          hasChapter: Boolean(currentChapter),
+          title: section.title,
+          slug: registerSlug(section.title),
         });
-        lines.push(`##### ${section.replace(/\r?\n/g, " ")}`, "");
+        lines.push(
+          `##### ${section.title}`,
+          "",
+          formatSectionSubtitle(section.annotations),
+          "",
+        );
       }
-    }
+      lines.push(
+        ...renderCategoryList(
+          attachment,
+          section.annotations,
+          settings,
+          colorMap,
+          slugTracker,
+          imageMarkdownByKey,
+        ),
+      );
+    });
+  });
 
-    if (pageKey !== currentPageKey) {
-      currentPageKey = pageKey;
-      const pageLevel = currentChapter || currentSection ? "######" : "####";
-      lines.push(`${pageLevel} ${annotationPageLabel(annotation)}`, "");
+  if (unassigned.length > 0) {
+    if (chapters.length > 0) {
+      pushSeparator(lines);
     }
-
+    const unassignedTitle = t("doc.unassignedHeading");
+    tocEntries.push({
+      kind: "unassigned",
+      title: unassignedTitle,
+      slug: registerSlug(unassignedTitle),
+    });
     lines.push(
-      ...renderAnnotation(attachment, annotation, settings, outline, colorMap),
+      `#### ${unassignedTitle}`,
+      "",
+      `<small>${escapeHtml(t("doc.unassignedSubtitle"))}</small>`,
+      "",
+    );
+    lines.push(
+      ...renderCategoryList(
+        attachment,
+        unassigned,
+        settings,
+        colorMap,
+        slugTracker,
+        imageMarkdownByKey,
+      ),
     );
   }
 
   return {
-    attachmentTitle: attachmentTitle.replace(/\r?\n/g, " "),
-    attachmentHeadingLine,
+    attachmentTitle: collapseNewlines(attachmentTitle, false),
+    attachmentSlug,
     lines,
     tocEntries,
-    hasOutlines: tocEntries.length > 0,
+    hasOutlines: chapters.length > 0,
   };
 }
 
@@ -634,85 +957,89 @@ function renderNotesSection(data: ItemData): string[] {
   return lines.length > 2 ? lines : [];
 }
 
+function formatTocLine(indent: string, title: string, slug: string): string {
+  return slug
+    ? `${indent}- [${escapeLinkText(title)}](#${slug})`
+    : `${indent}- ${title}`;
+}
+
 function renderAnnotationsSection(
   data: ItemData,
   settings: PluginSettings,
-  prefixLines: string[],
+  createSlugTracker: (annotationsHeaderLines: string[]) => HeadingSlugTracker,
+  imageMarkdownByKey?: ReadonlyMap<string, string>,
 ): string[] {
-  const colorMap = normalizeColorMap(settings.colorLabels);
-  const attachmentResults = data.attachments
-    .map((attachment) => renderAttachment(attachment, settings, colorMap))
-    .filter((result): result is RenderedAttachment => result !== null);
-  if (!attachmentResults.length) return [];
+  const colorMap =
+    settings.colorLabels === undefined
+      ? DEFAULT_COLOR_LABELS
+      : normalizeColorLabels(settings.colorLabels);
+  const groupedAttachments = data.attachments
+    .filter((attachment) => attachment.annotations.length > 0)
+    .map((attachment) => ({
+      attachment,
+      sections: groupAttachmentSections(attachment.annotations),
+    }));
+  if (!groupedAttachments.length) return [];
 
-  const outlineAttachmentCount = attachmentResults.filter(
-    (result) => result.hasOutlines,
+  const outlineAttachmentCount = groupedAttachments.filter(
+    ({ sections }) => sections.chapters.length > 0,
   ).length;
-  const lines: string[] = [`## ${t("doc.annotations")}`, ""];
+  const annotationsHeaderLines: string[] = [];
+  pushSeparator(annotationsHeaderLines);
+  annotationsHeaderLines.push(`## ${t("doc.annotations")}`, "");
+  const lines: string[] = [...annotationsHeaderLines];
 
-  if (outlineAttachmentCount > 0) {
-    const preTocLines = [
-      ...prefixLines,
-      `## ${t("doc.annotations")}`,
-      "",
-      `### ${t("doc.toc")}`,
-      "",
-    ].flatMap((line) => line.split(/\r?\n/));
-    const slugTracker = new HeadingSlugTracker();
-    for (const heading of scanMarkdownHeadings(preTocLines)) {
-      slugTracker.register(heading.text);
-    }
+  const slugTracker =
+    outlineAttachmentCount > 0
+      ? createSlugTracker(annotationsHeaderLines)
+      : undefined;
 
-    const slugsByAttachment = attachmentResults.map((result) => {
-      const map = new Map<number, string>();
-      for (const heading of scanMarkdownHeadings(result.lines)) {
-        map.set(heading.lineIndex, slugTracker.register(heading.text));
-      }
-      return map;
-    });
+  const attachmentResults = groupedAttachments.map(({ attachment, sections }) =>
+    renderAttachment(
+      attachment,
+      sections,
+      settings,
+      colorMap,
+      slugTracker,
+      imageMarkdownByKey,
+    ),
+  );
 
+  if (slugTracker) {
     const multiAttachment = outlineAttachmentCount >= 2;
     lines.push(`### ${t("doc.toc")}`, "");
-    attachmentResults.forEach((result, attIdx) => {
-      if (!result.hasOutlines) return;
-      const attSlugs = slugsByAttachment[attIdx];
+    for (const result of attachmentResults) {
+      if (!result.hasOutlines) continue;
       if (multiAttachment) {
-        const attSlug = attSlugs.get(result.attachmentHeadingLine) || "";
         lines.push(
-          attSlug
-            ? `- [${escapeLinkText(result.attachmentTitle)}](#${attSlug})`
-            : `- ${result.attachmentTitle}`,
+          formatTocLine("", result.attachmentTitle, result.attachmentSlug),
         );
       }
       for (const entry of result.tocEntries) {
-        const slug = attSlugs.get(entry.lineIndex) || "";
         const indent = " ".repeat(
-          (multiAttachment ? 2 : 0) +
-            (entry.kind === "section" && entry.hasChapter ? 2 : 0),
+          (multiAttachment ? 2 : 0) + (entry.kind === "section" ? 2 : 0),
         );
-        lines.push(
-          slug
-            ? `${indent}- [${escapeLinkText(entry.title)}](#${slug})`
-            : `${indent}- ${entry.title}`,
-        );
+        lines.push(formatTocLine(indent, entry.title, entry.slug));
       }
-    });
+    }
     lines.push("");
+    pushSeparator(lines);
   }
 
-  for (const result of attachmentResults) {
+  attachmentResults.forEach((result, attIdx) => {
+    if (attIdx > 0) {
+      pushSeparator(lines);
+    }
     lines.push(...result.lines);
-  }
+  });
+  pushSeparator(lines);
+  lines.push(`<small>${escapeHtml(t("doc.footer"))}</small>`, "");
   return lines;
 }
 
-function wrapManaged(
-  kind: NoteKind | "document",
-  data: ItemData,
-  body: string[],
-): string {
+function wrapManaged(data: ItemData, body: string[]): string {
   return [
-    `<!-- zotero-joplin:begin item=${data.key} kind=${kind} library=${data.libraryID} version=${data.version} -->`,
+    `<!-- zotero-joplin:begin item=${data.key} kind=document library=${data.libraryID} version=${data.version} -->`,
     "",
     ...body,
     "<!-- zotero-joplin:end -->",
@@ -720,72 +1047,39 @@ function wrapManaged(
   ].join("\n");
 }
 
-export interface LiteratureLinks {
-  notesNoteId?: string;
-  annotationsNoteId?: string;
-}
-
-export function formatLiteratureNote(
-  data: ItemData,
-  settings: PluginSettings,
-  links: LiteratureLinks = {},
-): string {
-  const body = [...renderItemHeader(data), ...renderMetadata(data, settings)];
-
-  const linkLines: string[] = [];
-  if (links.notesNoteId) {
-    linkLines.push(
-      `- **${t("doc.notesLink")}**: [${t("doc.openNotes")}](:/${links.notesNoteId})`,
-    );
-  }
-  if (links.annotationsNoteId) {
-    linkLines.push(
-      `- **${t("doc.annotationsLink")}**: [${t("doc.openAnnotations")}](:/${links.annotationsNoteId})`,
-    );
-  }
-  if (linkLines.length) {
-    body.push(`## ${t("doc.related")}`, "", ...linkLines, "");
-  }
-
-  return wrapManaged("literature", data, body);
-}
-
-export function formatNotesNote(data: ItemData): string {
-  const section = renderNotesSection(data);
-  if (!section.length) return "";
-  const body = [
-    ...renderItemHeader(data),
-    `[${t("doc.openInZotero")}](${data.itemURI})`,
-    "",
-    ...section,
-  ];
-  return wrapManaged("notes", data, body);
-}
-
-export function formatAnnotationsNote(
-  data: ItemData,
-  settings: PluginSettings,
-): string {
-  const prefix = [
-    ...renderItemHeader(data),
-    `[${t("doc.openInZotero")}](${data.itemURI})`,
-    "",
-  ];
-  const section = renderAnnotationsSection(data, settings, prefix);
-  if (!section.length) return "";
-  return wrapManaged("annotations", data, [...prefix, ...section]);
+export interface FormatDocumentOptions {
+  imageMarkdownByKey?: ReadonlyMap<string, string>;
 }
 
 function renderCombinedBody(
   data: ItemData,
   settings: PluginSettings,
+  options?: FormatDocumentOptions,
 ): string[] {
-  const prefix = [
+  const leadingLines = [
     ...renderItemHeader(data),
     ...renderMetadata(data, settings),
     ...renderNotesSection(data),
   ];
-  return [...prefix, ...renderAnnotationsSection(data, settings, prefix)];
+  const annotationsLines = renderAnnotationsSection(
+    data,
+    settings,
+    (annotationsHeaderLines) => {
+      const preTocLines = [
+        ...leadingLines,
+        ...annotationsHeaderLines,
+        `### ${t("doc.toc")}`,
+        "",
+      ].flatMap((line) => line.split(/\r?\n/));
+      const tracker = new HeadingSlugTracker();
+      for (const heading of scanMarkdownHeadings(preTocLines)) {
+        tracker.register(heading.text);
+      }
+      return tracker;
+    },
+    options?.imageMarkdownByKey,
+  );
+  return [...leadingLines, ...annotationsLines];
 }
 
 /**
@@ -795,16 +1089,7 @@ function renderCombinedBody(
 export function formatDocumentNote(
   data: ItemData,
   settings: PluginSettings,
+  options?: FormatDocumentOptions,
 ): string {
-  return wrapManaged("document", data, renderCombinedBody(data, settings));
-}
-
-export function hasNotes(data: ItemData): boolean {
-  return data.notes.some((note) => Boolean(note.markdown));
-}
-
-export function hasAnnotations(data: ItemData): boolean {
-  return data.attachments.some((attachment) =>
-    attachment.annotations.some((annotation) => Boolean(annotation.key)),
-  );
+  return wrapManaged(data, renderCombinedBody(data, settings, options));
 }

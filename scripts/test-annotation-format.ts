@@ -1,8 +1,5 @@
 import fs from "node:fs";
-import {
-  formatAnnotationsNote,
-  formatDocumentNote,
-} from "../src/modules/formatter";
+import { formatDocumentNote } from "../src/modules/formatter";
 import { PluginSettings } from "../src/modules/types";
 import { collectItemData } from "../src/modules/zoteroData";
 
@@ -10,10 +7,8 @@ function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(msg);
 }
 
-const YELLOW_BADGE =
-  '<span style="display:inline-block;background-color:#fff4bf;color:#8a6500;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Important Concept</span>';
-const UNDERLINE_BADGE =
-  '<span style="display:inline-block;background-color:#f1f3f5;color:#495057;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Underline</span>';
+const YELLOW_HEADING = (count: number) =>
+  `<h5 style="color:#8a6500;">🟡 ✦ Important Concepts · ${count}</h5>`;
 
 const settings: PluginSettings = {
   joplinBaseUrl: "http://127.0.0.1:41184",
@@ -38,10 +33,7 @@ interface MockAnnotationInput {
 
 async function exportWithMockZotero(
   annotations: MockAnnotationInput[],
-): Promise<{
-  document: string;
-  annotationsOnly: string;
-}> {
+): Promise<string> {
   const prevZotero = (globalThis as any).Zotero;
 
   const annotationItems = annotations.map((ann, idx) => ({
@@ -102,10 +94,7 @@ async function exportWithMockZotero(
     };
 
     const data = await collectItemData(regularItem as any);
-    return {
-      document: formatDocumentNote(data, settings),
-      annotationsOnly: formatAnnotationsNote(data, settings),
-    };
+    return formatDocumentNote(data, settings);
   } finally {
     (globalThis as any).Zotero = prevZotero;
   }
@@ -113,7 +102,7 @@ async function exportWithMockZotero(
 
 // 1. Plain Paragraph format via joplin:plain tag + internal tag omitted from Tags line
 {
-  const { document, annotationsOnly } = await exportWithMockZotero([
+  const document = await exportWithMockZotero([
     {
       key: "ANNPLAIN1",
       text: "\r\nFirst line.\r\nSecond line.\r\n\r\n",
@@ -125,13 +114,16 @@ async function exportWithMockZotero(
   ]);
 
   const expectedSection = [
-    "#### Page 10",
+    "#### Unassigned / Front Matter",
     "",
-    "First line.\nSecond line.",
+    "<small>Annotations not associated with a PDF outline section</small>",
     "",
-    "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=10&annotation=ANNPLAIN1)",
+    YELLOW_HEADING(1),
     "",
-    YELLOW_BADGE,
+    "**01.** First line.",
+    "Second line.",
+    "",
+    "<small>📄 p. 10 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=10&annotation=ANNPLAIN1)</small>",
     "",
     "Keep this comment.",
     "",
@@ -143,18 +135,85 @@ async function exportWithMockZotero(
     `Plain paragraph mismatch in document note:\n${document}`,
   );
   assert(
-    annotationsOnly.includes(expectedSection),
-    `Plain paragraph mismatch in annotations note:\n${annotationsOnly}`,
-  );
-  assert(
     !document.includes("joplin:plain"),
     `Internal format tag leaked into document note:\n${document}`,
   );
 }
 
+// 1b. Seam 1 direct AnnotationData invariant: stripped user-only tags (including padded joplin:* tags) and sanitized Code Language
+{
+  const prevZotero = (globalThis as any).Zotero;
+  try {
+    (globalThis as any).Zotero = {
+      Items: {
+        get: (id: number) =>
+          id === 20
+            ? {
+                id: 20,
+                key: "ATT_SEAM1",
+                libraryID: 1,
+                isFileAttachment: () => true,
+                attachmentContentType: "application/pdf",
+                attachmentFilename: "seam.pdf",
+                getDisplayTitle: () => "seam.pdf",
+                getAnnotations: () => [
+                  {
+                    key: "ANN_SEAM1",
+                    isAnnotation: () => true,
+                    annotationType: "highlight",
+                    annotationText: "code",
+                    annotationComment: "",
+                    annotationColor: "#ffd400",
+                    annotationPageLabel: "1",
+                    annotationPosition: { pageIndex: 0 },
+                    annotationSortIndex: "00000|000001|00001",
+                    getTags: () => [
+                      { tag: " joplin:plain " },
+                      { tag: "joplin:code: ts `js " },
+                      { tag: "user-tag" },
+                    ],
+                  },
+                ],
+                getNotes: () => [],
+              }
+            : null,
+      },
+      Libraries: { get: () => ({ libraryType: "user" }) },
+      CreatorTypes: { getName: () => "author" },
+      Prefs: { get: () => false },
+      File: {},
+    };
+    const collected = await collectItemData({
+      id: 10,
+      key: "ITEM_SEAM1",
+      version: 1,
+      itemType: "book",
+      libraryID: 1,
+      isRegularItem: () => true,
+      getField: (field: string) => (field === "title" ? "Seam Book" : ""),
+      getCreators: () => [],
+      getTags: () => [],
+      getCollections: () => [],
+      getAttachments: () => [20],
+      getNotes: () => [],
+    } as any);
+    const ann = collected.attachments[0].annotations[0];
+    assert(
+      ann.tags.length === 1 && ann.tags[0] === "user-tag",
+      `Expected only user tags after collectItemData, got ${JSON.stringify(ann.tags)}`,
+    );
+    assert(
+      ann.format?.kind === "code" && ann.format.language === "tsjs",
+      `Expected sanitized code language 'tsjs', got ${JSON.stringify(ann.format)}`,
+    );
+  } finally {
+    (globalThis as any).Zotero = prevZotero;
+  }
+}
+
 // 2. Untyped Code Block via joplin:code tag
 {
-  const { document } = await exportWithMockZotero([
+  const document = await exportWithMockZotero([
     {
       key: "ANNCODE1",
       text: "/JAVA_DEV/glassfish7/bin/asadmin start-domain domain1\r\necho done",
@@ -166,16 +225,20 @@ async function exportWithMockZotero(
   ]);
 
   const expectedSection = [
-    "#### Page 46",
+    "#### Unassigned / Front Matter",
+    "",
+    "<small>Annotations not associated with a PDF outline section</small>",
+    "",
+    YELLOW_HEADING(1),
+    "",
+    "**01.**",
     "",
     "```",
     "/JAVA_DEV/glassfish7/bin/asadmin start-domain domain1",
     "echo done",
     "```",
     "",
-    "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=46&annotation=ANNCODE1)",
-    "",
-    YELLOW_BADGE,
+    "<small>📄 p. 46 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=46&annotation=ANNCODE1)</small>",
     "",
     "Run from extracted directory.",
     "",
@@ -194,7 +257,7 @@ async function exportWithMockZotero(
 
 // 3. Typed Code Block, Code Language sanitization, fence expansion, explicit Quote (joplin:quote), and Plain Paragraph default
 {
-  const { document, annotationsOnly } = await exportWithMockZotero([
+  const document = await exportWithMockZotero([
     {
       key: "ANNPLAINDEFAULT1",
       type: "underline",
@@ -222,33 +285,27 @@ async function exportWithMockZotero(
   ]);
 
   const expectedDefaultPlain = [
-    "#### Page 1",
-    "",
-    "Default plain line 1",
+    "**01.** Default plain line 1",
     "Default plain line 2",
     "",
-    "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=1&annotation=ANNPLAINDEFAULT1)",
-    "",
-    `${YELLOW_BADGE} ${UNDERLINE_BADGE}`,
+    "<small>📄 p. 1 · Underline · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=1&annotation=ANNPLAINDEFAULT1)</small>",
     "",
     "Tags: `reading`",
   ].join("\n");
 
   const expectedQuote = [
-    "#### Page 2",
+    "**02.**",
     "",
     "> Explicit quote line 1",
     "> Explicit quote line 2",
     "",
-    "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=2&annotation=ANNQUOTE1)",
-    "",
-    YELLOW_BADGE,
+    "<small>📄 p. 2 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=2&annotation=ANNQUOTE1)</small>",
     "",
     "Tags: `quoted`",
   ].join("\n");
 
   const expectedCode = [
-    "#### Page 3",
+    "**03.**",
     "",
     "````bashrm",
     "echo 'hi'",
@@ -257,9 +314,7 @@ async function exportWithMockZotero(
     "```",
     "````",
     "",
-    "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=3&annotation=ANNCODE2)",
-    "",
-    YELLOW_BADGE,
+    "<small>📄 p. 3 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=3&annotation=ANNCODE2)</small>",
     "",
     "Shell snippet with nested fence.",
     "",
@@ -267,12 +322,16 @@ async function exportWithMockZotero(
   ].join("\n");
 
   assert(
-    document.includes(expectedDefaultPlain) &&
-      annotationsOnly.includes(expectedDefaultPlain),
+    document.includes(YELLOW_HEADING(3)),
+    `Expected Important Concepts heading with count 3:\n${document}`,
+  );
+
+  assert(
+    document.includes(expectedDefaultPlain),
     `Default plain paragraph mismatch:\n${document}`,
   );
   assert(
-    document.includes(expectedQuote) && annotationsOnly.includes(expectedQuote),
+    document.includes(expectedQuote),
     `Explicit quote mismatch:\n${document}`,
   );
   assert(
@@ -280,7 +339,7 @@ async function exportWithMockZotero(
     `Internal quote tag leaked into document note:\n${document}`,
   );
   assert(
-    document.includes(expectedCode) && annotationsOnly.includes(expectedCode),
+    document.includes(expectedCode),
     `Typed code block with fence expansion mismatch:\n${document}`,
   );
   assert(
@@ -337,7 +396,17 @@ async function exportWithMockZotero(
   );
   assert(
     directUnformatted.includes(
-      "#### Page 1\n\nDirect unformatted text.\n\n[Open annotation in Zotero]",
+      [
+        "#### Unassigned / Front Matter",
+        "",
+        "<small>Annotations not associated with a PDF outline section</small>",
+        "",
+        YELLOW_HEADING(1),
+        "",
+        "**01.** Direct unformatted text.",
+        "",
+        "<small>📄 p. 1 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATTDIRECT?page=1&annotation=ANNDIRECT1)</small>",
+      ].join("\n"),
     ) && !directUnformatted.includes("> Direct unformatted text."),
     `Formatter fallback with undefined format should export as Plain Paragraph:\n${directUnformatted}`,
   );
@@ -434,26 +503,26 @@ async function exportWithMockZotero(
     const expectedChapterCode = [
       "#### Solution",
       "",
-      "###### Page 46",
+      "<small>Pages 46–47 · 2 annotations</small>",
+      "",
+      YELLOW_HEADING(2),
+      "",
+      "**01.**",
       "",
       "```bash",
       "asadmin start-domain",
       "```",
       "",
-      "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=46&annotation=ANNCHAP1)",
-      "",
-      YELLOW_BADGE,
+      "<small>📄 p. 46 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=46&annotation=ANNCHAP1)</small>",
       "",
       "Chapter note",
       "",
       "Tags: `cli`",
     ].join("\n");
     const expectedEmptyPlain = [
-      "###### Page 47",
+      "**02.**",
       "",
-      "[Open annotation in Zotero](zotero://open-pdf/library/items/ATT00001?page=47&annotation=ANNEMPTY1)",
-      "",
-      YELLOW_BADGE,
+      "<small>📄 p. 47 · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT00001?page=47&annotation=ANNEMPTY1)</small>",
       "",
       "Tags: `keep`",
     ].join("\n");
@@ -802,7 +871,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
       `Fallback guard should keep original text on mismatch:\n${rendered}`,
     );
     assert(
-      rendered.includes("\nif (ok) { run(); }\n"),
+      rendered.includes("**03.** if (ok) { run(); }\n"),
       `Plain Paragraph should preserve original Zotero text:\n${rendered}`,
     );
   } finally {
@@ -908,31 +977,27 @@ if (fs.existsSync("samples/pdf.pdf")) {
         "#abc": "Alert <b attr=\"1\"> & '2'",
       },
     };
-    const docOut = formatDocumentNote(data, customSettings);
-    const annsOut = formatAnnotationsNote(data, customSettings);
+    const out = formatDocumentNote(data, customSettings);
 
-    for (const [mode, out] of [
-      ["document", docOut],
-      ["annotations", annsOut],
-    ] as const) {
-      assert(
+    assert(
+      out.includes('<h5 style="color:#493e67;">Methodology · 1</h5>') &&
         out.includes(
-          '<span style="display:inline-block;background-color:#f0ecfb;color:#493e67;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Methodology</span> <span style="display:inline-block;background-color:#f1f3f5;color:#495057;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Note</span>',
+          "<small>📄 p. 1 · Note · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT_S1_COLLECT?page=1&annotation=S1_NOTE)</small>",
         ) &&
-          out.includes(
-            '<span style="display:inline-block;background-color:#f1f3f5;color:#495057;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Image</span>',
-          ) &&
-          out.includes(
-            '<span style="display:inline-block;background-color:#f1f4f7;color:#4d545c;border-radius:20px;padding:3px 10px;font-size:0.85em;font-weight:600;">Alert &lt;b attr=&quot;1&quot;&gt; &amp; &#39;2&#39;</span>',
-          ) &&
-          out.includes("```ts\nThree hex custom XSS.\n```") &&
-          out.includes("Tags: `security`") &&
-          !out.includes("joplin:code:ts") &&
-          !out.includes("background:url") &&
-          !out.includes("Sticky Note"),
-        `Seam 1 collectItemData() -> formatter mismatch in ${mode}:\n${out}`,
-      );
-    }
+        out.includes('<h5 style="color:#495057;">📝 Notes · 1</h5>') &&
+        out.includes(
+          "<small>📄 p. 2 · Image · [↗ Open in Zotero](zotero://open-pdf/library/items/ATT_S1_COLLECT?page=2&annotation=S1_IMG_BAD_COLOR)</small>",
+        ) &&
+        out.includes(
+          '<h5 style="color:#4d545c;">Alert &lt;b attr=&quot;1&quot;&gt; &amp; &#39;2&#39; · 1</h5>',
+        ) &&
+        out.includes("**01.**\n\n```ts\nThree hex custom XSS.\n```") &&
+        out.includes("Tags: `security`") &&
+        !out.includes("joplin:code:ts") &&
+        !out.includes("background:url") &&
+        !out.includes("Sticky Note"),
+      `Seam 1 collectItemData() -> formatter mismatch:\n${out}`,
+    );
   } finally {
     (globalThis as any).Zotero = prevZotero;
   }

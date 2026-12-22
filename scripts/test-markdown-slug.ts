@@ -1,6 +1,5 @@
 import {
   HeadingSlugTracker,
-  assignDocumentHeadingSlugs,
   joplinSlugify,
   scanMarkdownHeadings,
   stripHeadingMarkdown,
@@ -139,7 +138,11 @@ for (const [input, expected] of slugCases) {
     `Expected 10 headings outside code fences, got ${headings.length}`,
   );
 
-  const slugMap = assignDocumentHeadingSlugs(docLines);
+  const tracker = new HeadingSlugTracker();
+  const slugMap = new Map<number, string>();
+  for (const heading of headings) {
+    slugMap.set(heading.lineIndex, tracker.register(heading.text));
+  }
   assert(
     slugMap.get(6) === "overview",
     `Expected first Overview slug 'overview', got ${slugMap.get(6)}`,

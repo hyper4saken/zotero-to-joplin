@@ -6,6 +6,7 @@ import {
   sanitizeCodeLanguage,
 } from "./annotationFormat";
 import { t } from "./i18n";
+import { logWarn } from "../utils/logger";
 import { AnnotationFormat } from "./types";
 
 export interface AnnotationContextMenuOptions {
@@ -69,11 +70,7 @@ async function updateAnnotationsFormat(
     await applyAnnotationFormat(annotations, format);
     return true;
   } catch (error) {
-    if (typeof Zotero !== "undefined") {
-      Zotero.debug?.(
-        `[Zotero to Joplin] Failed to update annotation format: ${error}`,
-      );
-    }
+    void logWarn("Failed to update annotation format", error);
     return false;
   }
 }

@@ -1,11 +1,25 @@
 import { config } from "../../package.json";
-import { JoplinClient } from "./joplinClient";
-import { getSettings } from "./sync";
-import { pickNotebook } from "./notebookPicker";
-import { ROOT_NOTEBOOK } from "./target";
 import { t } from "./i18n";
+import {
+  NotebookSelection,
+  PickNotebookOptions,
+  pickNotebook as defaultPickNotebook,
+} from "./notebookPicker";
+import { getSettings } from "./settings";
+import {
+  connectJoplin as defaultConnectJoplin,
+  normalizeStoredNotebookName,
+} from "./target";
+import { JoplinStore, PluginSettings } from "./types";
 import { logWarn } from "../utils/logger";
 import { setPref } from "../utils/prefs";
+
+export interface PrefsScriptDeps {
+  connectJoplin?: (settings: PluginSettings) => Promise<JoplinStore>;
+  pickNotebook?: (
+    options: PickNotebookOptions,
+  ) => Promise<NotebookSelection | null>;
+}
 
 function readSettingsFromInputs(doc: Document) {
   const baseUrlInput = doc.getElementById(
@@ -32,11 +46,14 @@ function setStatus(
   element.style.color = options.color ?? "";
 }
 
-export async function registerPrefsScripts(window: Window): Promise<void> {
+export async function registerPrefsScripts(
+  window: Window,
+  deps: PrefsScriptDeps = {},
+): Promise<void> {
   const doc = window.document;
   applyPreferencesLanguage(doc);
-  bindTestConnection(doc);
-  bindNotebookChooser(doc);
+  bindTestConnection(doc, deps);
+  bindNotebookChooser(doc, deps);
   bindLocationControls(doc);
   updateLocationVisibility(doc);
 }
@@ -60,7 +77,7 @@ function applyPreferencesLanguage(doc: Document): void {
   setStatus(notebookStatus as HTMLElement | null, "");
 }
 
-function bindTestConnection(doc: Document): void {
+function bindTestConnection(doc: Document, deps: PrefsScriptDeps = {}): void {
   const button = doc.getElementById(
     `zotero-prefpane-${config.addonRef}-testConnection`,
   ) as HTMLButtonElement | null;
@@ -72,14 +89,15 @@ function bindTestConnection(doc: Document): void {
   if (button.dataset.bound === "1") return;
   button.dataset.bound = "1";
 
+  const connect = deps.connectJoplin ?? defaultConnectJoplin;
+
   button.addEventListener("click", async () => {
     const settings = readSettingsFromInputs(doc);
     setStatus(status, t("status.connecting"));
     button.disabled = true;
 
     try {
-      const client = new JoplinClient(settings);
-      await client.ping();
+      await connect(settings);
       setStatus(status, t("status.connected"), { color: "green" });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -94,7 +112,7 @@ function bindTestConnection(doc: Document): void {
   });
 }
 
-function bindNotebookChooser(doc: Document): void {
+function bindNotebookChooser(doc: Document, deps: PrefsScriptDeps = {}): void {
   const button = doc.getElementById(
     `zotero-prefpane-${config.addonRef}-chooseNotebook`,
   ) as HTMLButtonElement | null;
@@ -109,26 +127,28 @@ function bindNotebookChooser(doc: Document): void {
   if (button.dataset.bound === "1") return;
   button.dataset.bound = "1";
 
+  const connect = deps.connectJoplin ?? defaultConnectJoplin;
+  const pick = deps.pickNotebook ?? defaultPickNotebook;
+
   button.addEventListener("click", async () => {
     const settings = readSettingsFromInputs(doc);
     setStatus(status, "");
     button.disabled = true;
 
     try {
-      const result = await pickNotebook({
-        settings,
+      const store = await connect(settings);
+      const result = await pick({
+        store,
         title: t("picker.defaultTitle"),
         initialPath: input.value,
       });
 
       if (result) {
-        const storedPath = result.path === ROOT_NOTEBOOK ? "" : result.path;
+        const storedPath = normalizeStoredNotebookName(result.path);
         setPref("notebookName", storedPath);
         input.value = storedPath;
-        setStatus(status, "");
-      } else {
-        setStatus(status, "");
       }
+      setStatus(status, "");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setStatus(status, t("status.readFailedShort"), {
@@ -137,6 +157,7 @@ function bindNotebookChooser(doc: Document): void {
       });
       void logWarn(`Notebook picker failed: ${message}`);
     } finally {
+      button.disabled = false;
       updateLocationVisibility(doc);
     }
   });
@@ -192,14 +213,8 @@ function bindLocationControls(doc: Document): void {
 }
 
 function syncLocationCheckboxes(doc: Document): void {
-  const mode = String(
-    Zotero.Prefs.get(`${config.prefsPrefix}.exportLocationMode`, true) ||
-      "default",
-  );
-  const source = String(
-    Zotero.Prefs.get(`${config.prefsPrefix}.defaultLocationSource`, true) ||
-      "fixed",
-  );
+  const { exportLocationMode: mode, defaultLocationSource: source } =
+    getSettings();
 
   const setChecked = (id: string, checked: boolean) => {
     const element = doc.getElementById(id) as any;
@@ -221,14 +236,8 @@ function syncLocationCheckboxes(doc: Document): void {
 }
 
 function updateLocationVisibility(doc: Document): void {
-  const mode = String(
-    Zotero.Prefs.get(`${config.prefsPrefix}.exportLocationMode`, true) ||
-      "default",
-  );
-  const source = String(
-    Zotero.Prefs.get(`${config.prefsPrefix}.defaultLocationSource`, true) ||
-      "fixed",
-  );
+  const { exportLocationMode: mode, defaultLocationSource: source } =
+    getSettings();
 
   const defaultLocationBox = doc.getElementById(
     `zotero-prefpane-${config.addonRef}-defaultLocationBox`,

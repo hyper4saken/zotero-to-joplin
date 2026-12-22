@@ -1,18 +1,23 @@
 import fs from "node:fs";
 import { deflateSync } from "node:zlib";
 import {
-  PdfDocument,
-  extractPdfOutlineFromBytes,
-  flattenReaderOutline,
-  getAttachmentOutline,
-  resolveChapterTitle,
-  resolveOutlineHierarchy,
-  type OutlineEntry,
-} from "../src/modules/pdfOutline";
+  inspectAttachmentPdf,
+  inspectPdfBytes,
+  type PdfAnnotationTarget,
+} from "../src/modules/pdfInspection";
 import { collectItemData } from "../src/modules/zoteroData";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(msg);
+}
+
+function pageProbe(key: string, pageIndex: number): PdfAnnotationTarget {
+  return {
+    key,
+    text: "",
+    pageIndex,
+    rects: [],
+  };
 }
 
 function buildClassicPdf(withOutlines = true): Uint8Array {
@@ -104,15 +109,6 @@ function encodePngUp(raw: Uint8Array, columns: number): Uint8Array {
 }
 
 function buildCompressedXrefPdf(uncompressed = false): Uint8Array {
-  // Objects:
-  // 1: Pages, 2: Page0, 3: Page1, 4: Page2 (in file directly)
-  // 5: ObjStm containing:
-  //    6: Catalog (/Names 7 0 R /Outlines 8 0 R)
-  //    7: Names (/Dests << /Names [(sec-b) [4 0 R /Fit]] >>)
-  //    8: Outlines (/First 9 0 R)
-  //    9: Item A (/Dest [3 0 R /Fit] /Next 10 0 R)
-  //   10: Item B (/Dest (sec-b))
-  // 11: XRef stream (with FlateDecode + Predictor 12)
   const directObjects: Array<{ id: number; body: string }> = [
     { id: 1, body: "<< /Type /Pages /Kids [2 0 R 3 0 R 4 0 R] /Count 3 >>" },
     { id: 2, body: "<< /Type /Page /Parent 1 0 R >>" },
@@ -178,7 +174,6 @@ function buildCompressedXrefPdf(uncompressed = false): Uint8Array {
   pushStr("\nendstream\nendobj\n");
 
   const xrefOffset = cursor;
-  // W = [1, 4, 1] -> 6 bytes per entry, objects 0..11 (12 entries)
   const columns = 6;
   const rawXref = new Uint8Array(12 * columns);
   const writeEntry = (idx: number, t: number, f1: number, f2: number) => {
@@ -213,8 +208,15 @@ function buildCompressedXrefPdf(uncompressed = false): Uint8Array {
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-// 1. Classic xref + nested outlines + GoTo action + UTF-16BE
-const classicOutline = await extractPdfOutlineFromBytes(buildClassicPdf(true));
+// 1. Classic xref + nested outlines + GoTo action + UTF-16BE via inspectPdfBytes
+const classicResult = await inspectPdfBytes(buildClassicPdf(true), [
+  pageProbe("p0", 0),
+  pageProbe("p1", 1),
+  pageProbe("p2", 2),
+  pageProbe("p3", 3),
+  pageProbe("p4", 4),
+]);
+const classicOutline = classicResult.outline;
 assert(
   classicOutline.length === 5,
   `expected 5 outline items, got ${classicOutline.length}`,
@@ -239,34 +241,46 @@ assert(
 );
 
 assert(
-  resolveChapterTitle(classicOutline, 0) === undefined,
+  classicResult.byKey.get("p0")?.outline === undefined,
   "page 0 before first chapter should be undefined",
 );
 assert(
-  resolveChapterTitle(classicOutline, 1) === "1.1 Background",
-  "page 1 should pick deepest heading",
+  classicResult.byKey.get("p1")?.outline?.chapter === "Part [I]" &&
+    classicResult.byKey.get("p1")?.outline?.section === "Chapter 1: Intro" &&
+    classicResult.byKey.get("p1")?.outline?.context === "1.1 Background",
+  "page 1 hierarchy mismatch",
 );
 assert(
-  resolveChapterTitle(classicOutline, 2) === "1.2 Scope",
+  classicResult.byKey.get("p2")?.outline?.chapter === "Part [I]" &&
+    classicResult.byKey.get("p2")?.outline?.section === "Chapter 1: Intro" &&
+    classicResult.byKey.get("p2")?.outline?.context === "1.2 Scope",
   "page 2 should pick 1.2 Scope",
 );
 assert(
-  resolveChapterTitle(classicOutline, 3) === "Chapter 2 — Methods",
+  classicResult.byKey.get("p3")?.outline?.chapter === "Chapter 2 — Methods" &&
+    classicResult.byKey.get("p3")?.outline?.section === undefined &&
+    classicResult.byKey.get("p3")?.outline?.context === undefined,
   "page 3 should pick Chapter 2 — Methods",
 );
 assert(
-  resolveChapterTitle(classicOutline, 4) === "Chapter 2 — Methods",
+  classicResult.byKey.get("p4")?.outline?.chapter === "Chapter 2 — Methods",
   "page 4 should stay Chapter 2 — Methods",
 );
 
 // 2. No outlines
-const noOutline = await extractPdfOutlineFromBytes(buildClassicPdf(false));
-assert(noOutline.length === 0, "PDF without outlines should return empty list");
+const noOutlineResult = await inspectPdfBytes(buildClassicPdf(false));
+assert(
+  noOutlineResult.outline.length === 0,
+  "PDF without outlines should return empty list",
+);
 
 // 3. Compressed XRef stream + PNG predictor + ObjStm + Named Dests
-const compressedOutline = await extractPdfOutlineFromBytes(
-  buildCompressedXrefPdf(),
-);
+const compressedResult = await inspectPdfBytes(buildCompressedXrefPdf(), [
+  pageProbe("p0", 0),
+  pageProbe("p1", 1),
+  pageProbe("p2", 2),
+]);
+const compressedOutline = compressedResult.outline;
 assert(
   compressedOutline.length === 2,
   `expected 2 compressed outline items, got ${compressedOutline.length}`,
@@ -282,67 +296,119 @@ assert(
   "compressed Named Target mismatch",
 );
 assert(
-  resolveChapterTitle(compressedOutline, 0) === undefined,
+  compressedResult.byKey.get("p0")?.outline === undefined,
   "compressed page 0 should be undefined",
 );
 assert(
-  resolveChapterTitle(compressedOutline, 1) === "Intro",
+  compressedResult.byKey.get("p1")?.outline?.chapter === "Intro",
   "compressed page 1 should be Intro",
 );
 assert(
-  resolveChapterTitle(compressedOutline, 2) === "Named Target",
+  compressedResult.byKey.get("p2")?.outline?.chapter === "Named Target",
   "compressed page 2 should be Named Target",
 );
 
-// 4. Reader outline flattening (both Zotero NavLocation.position.pageIndex and flat pageIndex)
-const readerOutline = flattenReaderOutline([
-  {
-    title: "Chapter 1",
-    location: { position: { pageIndex: 1 } },
-    items: [{ title: "1.1 Section", location: { position: { pageIndex: 1 } } }],
-  },
-]);
-assert(readerOutline.length === 2, "reader outline count mismatch");
-assert(
-  resolveChapterTitle(readerOutline, 1) === "1.1 Section",
-  "reader outline deepest heading mismatch",
-);
+// 4. Reader outline inspection via inspectAttachmentPdf (NavLocation.position.pageIndex and legacy flat pageIndex)
+{
+  const prevZotero = (globalThis as any).Zotero;
+  const mockReaderAttachment = {
+    id: 77,
+    key: "RDR77",
+    attachmentContentType: "application/pdf",
+    attachmentFilename: "reader.pdf",
+    isPDFAttachment: () => true,
+  } as any;
 
-const flatReaderOutline = flattenReaderOutline([
-  {
-    title: "Legacy Flat",
-    location: { pageIndex: 2 },
-  },
-]);
-assert(
-  resolveChapterTitle(flatReaderOutline, 2) === "Legacy Flat",
-  "legacy flat reader outline mismatch",
-);
+  const inspectWithReaderOutline = async (
+    outline: unknown[],
+    probes: PdfAnnotationTarget[],
+  ) => {
+    (globalThis as any).Zotero = {
+      Reader: {
+        _readers: [
+          {
+            itemID: 77,
+            _internalReader: { _state: { outline } },
+          },
+        ],
+      },
+      File: {},
+      Prefs: { get: () => false },
+    };
+    return inspectAttachmentPdf(mockReaderAttachment, probes);
+  };
+
+  try {
+    const readerRes = await inspectWithReaderOutline(
+      [
+        {
+          title: "Chapter 1",
+          location: { position: { pageIndex: 1 } },
+          items: [
+            {
+              title: "1.1 Section",
+              location: { position: { pageIndex: 1 } },
+            },
+          ],
+        },
+      ],
+      [pageProbe("p1", 1)],
+    );
+    assert(readerRes.outline.length === 2, "reader outline count mismatch");
+    assert(
+      readerRes.byKey.get("p1")?.outline?.chapter === "Chapter 1" &&
+        readerRes.byKey.get("p1")?.outline?.section === "1.1 Section",
+      "reader outline hierarchy mismatch",
+    );
+
+    const flatRes = await inspectWithReaderOutline(
+      [{ title: "Legacy Flat", location: { pageIndex: 2 } }],
+      [pageProbe("p2", 2)],
+    );
+    assert(
+      flatRes.byKey.get("p2")?.outline?.chapter === "Legacy Flat",
+      "legacy flat reader outline mismatch",
+    );
+  } finally {
+    (globalThis as any).Zotero = prevZotero;
+  }
+}
 
 // 5. Stored (BTYPE=0) deflate blocks inside zlib stream
-const storedOutline = await extractPdfOutlineFromBytes(
-  buildCompressedXrefPdf(true),
-);
+const storedResult = await inspectPdfBytes(buildCompressedXrefPdf(true));
 assert(
-  storedOutline.length === 2 && storedOutline[1].title === "Named Target",
+  storedResult.outline.length === 2 &&
+    storedResult.outline[1].title === "Named Target",
   "stored deflate block outline mismatch",
 );
 
-// 6. Real sample PDF + mocked Zotero sandbox getAttachmentOutline
+// 6. Real sample PDF + mocked Zotero sandbox inspectAttachmentPdf + Code Block recovery
 if (fs.existsSync("samples/pdf.pdf")) {
   const sampleBytes = new Uint8Array(fs.readFileSync("samples/pdf.pdf"));
-  const sampleOutline = await extractPdfOutlineFromBytes(sampleBytes);
+  const sampleResult = await inspectPdfBytes(sampleBytes, [
+    pageProbe("p3", 3),
+    pageProbe("p44", 44),
+    pageProbe("p45", 45),
+    pageProbe("p51", 51),
+    pageProbe("p52", 52),
+  ]);
+  const sampleOutline = sampleResult.outline;
   assert(
     sampleOutline.length === 926,
     `expected 926 sample outline items, got ${sampleOutline.length}`,
   );
   assert(
-    resolveChapterTitle(sampleOutline, 44) === "Chapter 1: Jakarta Servlets",
-    `p.45 chapter mismatch: ${resolveChapterTitle(sampleOutline, 44)}`,
+    sampleResult.byKey.get("p44")?.outline?.chapter ===
+      "Chapter 1: Jakarta Servlets",
+    `p.45 outline chapter mismatch: ${JSON.stringify(sampleResult.byKey.get("p44")?.outline)}`,
   );
   assert(
-    resolveChapterTitle(sampleOutline, 45) === "Solution",
-    `p.46 chapter mismatch: ${resolveChapterTitle(sampleOutline, 45)}`,
+    sampleResult.byKey.get("p45")?.outline?.chapter ===
+      "Chapter 1: Jakarta Servlets" &&
+      sampleResult.byKey.get("p45")?.outline?.section ===
+        "1-1. Setting Up a Jakarta EE Application Server" &&
+      sampleResult.byKey.get("p45")?.outline?.context === "Solution",
+    `p.46 outline mismatch: ${JSON.stringify(sampleResult.byKey.get("p45")?.outline)}`,
   );
 
   const sampleLat1 = Buffer.from(sampleBytes).toString("latin1");
@@ -364,11 +430,14 @@ if (fs.existsSync("samples/pdf.pdf")) {
       isPDFAttachment: () => true,
       getFilePathAsync: async () => "/fake/pdf.pdf",
     } as any;
-    const fromSandbox = await getAttachmentOutline(mockAttachment);
+    const fromSandbox = await inspectAttachmentPdf(mockAttachment, [
+      pageProbe("p44", 44),
+    ]);
     assert(
-      fromSandbox.length === 926 &&
-        resolveChapterTitle(fromSandbox, 44) === "Chapter 1: Jakarta Servlets",
-      "getAttachmentOutline failed without DecompressionStream",
+      fromSandbox.outline.length === 926 &&
+        fromSandbox.byKey.get("p44")?.outline?.chapter ===
+          "Chapter 1: Jakarta Servlets",
+      "inspectAttachmentPdf failed without DecompressionStream",
     );
 
     // Open reader with Zotero NavLocation.position.pageIndex should resolve directly
@@ -399,12 +468,17 @@ if (fs.existsSync("samples/pdf.pdf")) {
       File: {},
       Prefs: { get: () => false },
     };
-    const fromOpenReader = await getAttachmentOutline(mockAttachment);
+    const fromOpenReader = await inspectAttachmentPdf(mockAttachment, [
+      pageProbe("p44", 44),
+      pageProbe("p45", 45),
+    ]);
     assert(
-      resolveChapterTitle(fromOpenReader, 44) ===
+      fromOpenReader.byKey.get("p44")?.outline?.chapter ===
         "Chapter 1: Jakarta Servlets" &&
-        resolveChapterTitle(fromOpenReader, 45) === "Solution",
-      "getAttachmentOutline failed with Zotero Reader NavLocation.position.pageIndex",
+        fromOpenReader.byKey.get("p45")?.outline?.chapter ===
+          "Chapter 1: Jakarta Servlets" &&
+        fromOpenReader.byKey.get("p45")?.outline?.section === "Solution",
+      "inspectAttachmentPdf failed with Zotero Reader NavLocation.position.pageIndex",
     );
 
     // Open reader whose outline lacks valid pageIndex must fall back to PDF file parsing
@@ -426,12 +500,15 @@ if (fs.existsSync("samples/pdf.pdf")) {
       },
       Prefs: { get: () => false },
     };
-    const fromFallbackAfterBadReader =
-      await getAttachmentOutline(mockAttachment);
+    const fromFallbackAfterBadReader = await inspectAttachmentPdf(
+      mockAttachment,
+      [pageProbe("p45", 45)],
+    );
     assert(
-      fromFallbackAfterBadReader.length === 926 &&
-        resolveChapterTitle(fromFallbackAfterBadReader, 45) === "Solution",
-      "getAttachmentOutline failed to fall back when reader outline lacked page indices",
+      fromFallbackAfterBadReader.outline.length === 926 &&
+        fromFallbackAfterBadReader.byKey.get("p45")?.outline?.context ===
+          "Solution",
+      "inspectAttachmentPdf failed to fall back when reader outline lacked page indices",
     );
 
     // Also verify MainWindow.IOUtils fallback when Zotero.File.getBinaryContentsAsync is absent
@@ -445,60 +522,211 @@ if (fs.existsSync("samples/pdf.pdf")) {
         },
       }),
     };
-    const fromIoUtils = await getAttachmentOutline(mockAttachment);
+    const fromIoUtils = await inspectAttachmentPdf(mockAttachment, [
+      pageProbe("p2", 2),
+    ]);
     assert(
-      fromIoUtils.length === 2 &&
-        resolveChapterTitle(fromIoUtils, 2) === "Named Target",
-      "getAttachmentOutline failed via MainWindow.IOUtils",
+      fromIoUtils.outline.length === 2 &&
+        fromIoUtils.byKey.get("p2")?.outline?.chapter === "Named Target",
+      "inspectAttachmentPdf failed via MainWindow.IOUtils",
     );
   } finally {
     (globalThis as any).Zotero = prevZotero;
     (globalThis as any).DecompressionStream = prevDS;
   }
 
-  // Verify ObjStm caching keeps decompressStream calls bounded on large PDFs
-  const cachedDoc = new PdfDocument(sampleBytes);
-  let decompressCalls = 0;
-  const origDecompress = cachedDoc.decompressStream.bind(cachedDoc);
-  cachedDoc.decompressStream = async (stream) => {
-    decompressCalls++;
-    return origDecompress(stream);
-  };
-  assert(await cachedDoc.init(), "cachedDoc.init() failed");
-  await cachedDoc.extractOutline();
-  await cachedDoc.getPageRefs();
+  // Code Block multi-line recovery directly through inspectPdfBytes
+  const htmlCodeText =
+    '<html>  <head> <title>Simple Math Servlet</title> </head> <body>  <h1>This is a simple Math Servlet</h1> <form method="POST" action="../MathServlet">  <label for="numa">Enter Number A: </label> <input type="text" id="numa" name="numa"/><br><br>  <label for="numb">Enter Number B: </label> <input type="text" id="numb" name="numb"/><br/><br/> <input type="submit" value="Submit Form"/> <input type="reset" value="Reset Form"/> </form> </body> </html>';
+  const htmlCodeRects = [
+    [35, 588, 70, 600],
+    [53, 577, 90, 589],
+    [53, 566, 235, 578],
+    [53, 555, 95, 567],
+    [53, 544, 90, 556],
+    [71, 533, 275, 545],
+    [71, 522, 300, 534],
+    [89, 511, 285, 523],
+    [89, 500, 325, 512],
+    [183, 489, 380, 501],
+    [179, 478, 425, 490],
+    [89, 467, 290, 479],
+    [89, 456, 280, 468],
+    [71, 445, 115, 457],
+    [53, 434, 95, 446],
+    [35, 423, 75, 435],
+  ];
+  const codeRecovery = await inspectPdfBytes(sampleBytes, [
+    {
+      key: "CODE1",
+      text: htmlCodeText,
+      pageIndex: 59,
+      format: { kind: "code", language: "html" },
+      rects: htmlCodeRects,
+    },
+    {
+      key: "NONCODE",
+      text: htmlCodeText,
+      pageIndex: 59,
+      format: { kind: "plain" },
+      rects: htmlCodeRects,
+    },
+  ]);
+  const recoveredCode = codeRecovery.byKey.get("CODE1")?.codeText;
   assert(
-    decompressCalls < 50,
-    `Expected ObjStm caching to avoid repeated decompression, got ${decompressCalls} calls`,
+    recoveredCode?.includes("<html>\n    <head>") &&
+      recoveredCode.includes("<title>Simple Math Servlet</title>") &&
+      recoveredCode.includes("\n</html>"),
+    `Expected multi-line Code Block recovery via inspectPdfBytes, got: ${recoveredCode}`,
   );
-  cachedDoc.dispose();
+  assert(
+    codeRecovery.byKey.get("NONCODE")?.codeText === undefined,
+    "Non-code Annotation Format should not run Code Block recovery",
+  );
 }
 
-// Multi-level outline hierarchy resolution (synthetic cases)
-{
-  const synthetic: OutlineEntry[] = [
-    { title: "Part [I]", pageIndex: -1, depth: 0 },
-    { title: "Chapter 1: Intro", pageIndex: 2, depth: 1 },
-    { title: "1.1 Background", pageIndex: 3, depth: 2 },
-    { title: "Sub-detail", pageIndex: 4, depth: 3 },
-    { title: "1.2 Scope", pageIndex: 6, depth: 2 },
-    { title: "Chapter 2: Methods", pageIndex: 10, depth: 1 },
-    { title: "Part [II]", pageIndex: -1, depth: 0 },
-    { title: "Chapter 3: Results", pageIndex: 15, depth: 1 },
-  ];
+// Multi-level outline hierarchy resolution through inspectPdfBytes (synthetic PDFs)
+interface SyntheticOutlineNode {
+  title: string;
+  pageIndex?: number;
+  children?: SyntheticOutlineNode[];
+}
 
-  // Page before any entry with resolved pageIndex >= 0
+function buildOutlineTreePdf(
+  pageCount: number,
+  roots: SyntheticOutlineNode[],
+): Uint8Array {
+  const objects: Array<{ id: number; body: string }> = [];
+  const allocId = () => objects.length + 1;
+
+  const catalogId = allocId();
+  objects.push({ id: catalogId, body: "" });
+  const pagesId = allocId();
+  objects.push({ id: pagesId, body: "" });
+
+  const pageIds: number[] = [];
+  for (let i = 0; i < pageCount; i++) {
+    const pageId = allocId();
+    pageIds.push(pageId);
+    objects.push({
+      id: pageId,
+      body: `<< /Type /Page /Parent ${pagesId} 0 R >>`,
+    });
+  }
+
+  const outlinesId = allocId();
+  objects.push({ id: outlinesId, body: "" });
+
+  objects[catalogId - 1].body =
+    `<< /Type /Catalog /Pages ${pagesId} 0 R /Outlines ${outlinesId} 0 R >>`;
+  objects[pagesId - 1].body =
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+
+  const buildNodes = (
+    nodes: SyntheticOutlineNode[],
+    parentId: number,
+  ): { firstId?: number; lastId?: number } => {
+    if (!nodes.length) return {};
+    const nodeIds = nodes.map(() => {
+      const id = allocId();
+      objects.push({ id, body: "" });
+      return id;
+    });
+
+    nodes.forEach((node, idx) => {
+      const id = nodeIds[idx];
+      const childRefs = buildNodes(node.children ?? [], id);
+      const parts = [
+        `/Title (${node.title})`,
+        `/Parent ${parentId} 0 R`,
+        ...(idx > 0 ? [`/Prev ${nodeIds[idx - 1]} 0 R`] : []),
+        ...(idx + 1 < nodeIds.length ? [`/Next ${nodeIds[idx + 1]} 0 R`] : []),
+        ...(childRefs.firstId
+          ? [`/First ${childRefs.firstId} 0 R /Last ${childRefs.lastId} 0 R`]
+          : []),
+        ...(node.pageIndex !== undefined && node.pageIndex >= 0
+          ? [`/Dest [${pageIds[node.pageIndex]} 0 R /Fit]`]
+          : []),
+      ];
+      objects[id - 1].body = `<< ${parts.join(" ")} >>`;
+    });
+
+    return { firstId: nodeIds[0], lastId: nodeIds[nodeIds.length - 1] };
+  };
+
+  const rootRefs = buildNodes(roots, outlinesId);
+  objects[outlinesId - 1].body = rootRefs.firstId
+    ? `<< /Type /Outlines /First ${rootRefs.firstId} 0 R /Last ${rootRefs.lastId} 0 R >>`
+    : `<< /Type /Outlines >>`;
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets[obj.id] = Buffer.byteLength(pdf, "latin1");
+    pdf += `${obj.id} 0 obj\n${obj.body}\nendobj\n`;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(pdf, "latin1"));
+}
+
+{
+  const mainSyntheticPdf = buildOutlineTreePdf(16, [
+    {
+      title: "Part [I]",
+      children: [
+        {
+          title: "Chapter 1: Intro",
+          pageIndex: 2,
+          children: [
+            {
+              title: "1.1 Background",
+              pageIndex: 3,
+              children: [{ title: "Sub-detail", pageIndex: 4 }],
+            },
+            { title: "1.2 Scope", pageIndex: 6 },
+          ],
+        },
+        { title: "Chapter 2: Methods", pageIndex: 10 },
+      ],
+    },
+    {
+      title: "Part [II]",
+      children: [{ title: "Chapter 3: Results", pageIndex: 15 }],
+    },
+  ]);
+
+  const res = await inspectPdfBytes(mainSyntheticPdf, [
+    pageProbe("neg", -1),
+    pageProbe("p1", 1),
+    pageProbe("p2", 2),
+    pageProbe("p3", 3),
+    pageProbe("p4", 4),
+    pageProbe("p6", 6),
+    pageProbe("p10", 10),
+    pageProbe("p15", 15),
+  ]);
+
   assert(
-    resolveOutlineHierarchy(synthetic, 1) === undefined,
+    res.byKey.get("p1")?.outline === undefined,
     "Pages before first resolved outline entry must return undefined",
   );
   assert(
-    resolveOutlineHierarchy(synthetic, -1) === undefined,
+    res.byKey.get("neg")?.outline === undefined,
     "Negative pageIndex must return undefined",
   );
+  assert(
+    res.byKey.get("p3")?.outline?.chapter === "Part [I]" &&
+      res.byKey.get("p3")?.outline?.section === "Chapter 1: Intro" &&
+      res.byKey.get("p3")?.outline?.context === "1.1 Background",
+    "Deepest outline mismatch",
+  );
 
-  // Depth 1 child inherits unresolved pageIndex === -1 grouping parent
-  const ch1 = resolveOutlineHierarchy(synthetic, 2);
+  const ch1 = res.byKey.get("p2")?.outline;
   assert(
     ch1?.chapter === "Part [I]" &&
       ch1?.section === "Chapter 1: Intro" &&
@@ -506,8 +734,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Unexpected ch1 hierarchy: ${JSON.stringify(ch1)}`,
   );
 
-  // Deepest depth >= 2 context while preserving active chapter & section
-  const depth3 = resolveOutlineHierarchy(synthetic, 4);
+  const depth3 = res.byKey.get("p4")?.outline;
   assert(
     depth3?.chapter === "Part [I]" &&
       depth3?.section === "Chapter 1: Intro" &&
@@ -515,8 +742,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Expected deepest context 'Sub-detail', got ${JSON.stringify(depth3)}`,
   );
 
-  // Transition back to shallower depth >= 2 sibling
-  const sibling2 = resolveOutlineHierarchy(synthetic, 6);
+  const sibling2 = res.byKey.get("p6")?.outline;
   assert(
     sibling2?.chapter === "Part [I]" &&
       sibling2?.section === "Chapter 1: Intro" &&
@@ -524,8 +750,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Expected sibling context '1.2 Scope', got ${JSON.stringify(sibling2)}`,
   );
 
-  // Transition back to depth 1 clears stale context
-  const ch2 = resolveOutlineHierarchy(synthetic, 10);
+  const ch2 = res.byKey.get("p10")?.outline;
   assert(
     ch2?.chapter === "Part [I]" &&
       ch2?.section === "Chapter 2: Methods" &&
@@ -533,8 +758,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Expected stale context cleared at Chapter 2, got ${JSON.stringify(ch2)}`,
   );
 
-  // New pageIndex === -1 grouping parent supersedes earlier grouping parent
-  const ch3 = resolveOutlineHierarchy(synthetic, 15);
+  const ch3 = res.byKey.get("p15")?.outline;
   assert(
     ch3?.chapter === "Part [II]" &&
       ch3?.section === "Chapter 3: Results" &&
@@ -542,13 +766,28 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Expected Part [II] parent for Chapter 3, got ${JSON.stringify(ch3)}`,
   );
 
-  // Outlines starting at minDepth > 0 normalize to depth 0 / 1 / >=2
-  const shifted: OutlineEntry[] = [
-    { title: "Shifted Chapter", pageIndex: 1, depth: 2 },
-    { title: "Shifted Section", pageIndex: 3, depth: 3 },
-    { title: "Shifted Sub", pageIndex: 5, depth: 4 },
-  ];
-  const minDepthCheck = resolveOutlineHierarchy(shifted, 5);
+  const shiftedRes = await inspectPdfBytes(
+    buildOutlineTreePdf(6, [
+      {
+        title: "",
+        children: [
+          {
+            title: "Shifted Chapter",
+            pageIndex: 1,
+            children: [
+              {
+                title: "Shifted Section",
+                pageIndex: 3,
+                children: [{ title: "Shifted Sub", pageIndex: 5 }],
+              },
+            ],
+          },
+        ],
+      },
+    ]),
+    [pageProbe("p5", 5)],
+  );
+  const minDepthCheck = shiftedRes.byKey.get("p5")?.outline;
   assert(
     minDepthCheck?.chapter === "Shifted Chapter" &&
       minDepthCheck?.section === "Shifted Section" &&
@@ -556,33 +795,47 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Unexpected minDepth > 0 normalization: ${JSON.stringify(minDepthCheck)}`,
   );
 
-  // Empty/whitespace titles are omitted
-  const withBlankTitles: OutlineEntry[] = [
-    { title: "Main Chapter", pageIndex: 0, depth: 0 },
-    { title: "   ", pageIndex: 1, depth: 1 },
-  ];
-  const blankCheck = resolveOutlineHierarchy(withBlankTitles, 1);
+  const blankRes = await inspectPdfBytes(
+    buildOutlineTreePdf(2, [
+      {
+        title: "Main Chapter",
+        pageIndex: 0,
+        children: [{ title: "   ", pageIndex: 1 }],
+      },
+    ]),
+    [pageProbe("p1", 1)],
+  );
+  const blankCheck = blankRes.byKey.get("p1")?.outline;
   assert(
     blankCheck?.chapter === "Main Chapter" && blankCheck?.section === undefined,
     `Empty outline titles should be omitted: ${JSON.stringify(blankCheck)}`,
   );
 
-  const onlyBlank = resolveOutlineHierarchy(
-    [{ title: "  ", pageIndex: 0, depth: 0 }],
-    0,
+  const onlyBlankRes = await inspectPdfBytes(
+    buildOutlineTreePdf(1, [{ title: "  ", pageIndex: 0 }]),
+    [pageProbe("p0", 0)],
   );
   assert(
-    onlyBlank === undefined,
+    onlyBlankRes.byKey.get("p0")?.outline === undefined,
     "Outline with only whitespace title should resolve to undefined",
   );
 
-  // Nested unresolved (pageIndex === -1) ancestors
-  const nestedUnresolved: OutlineEntry[] = [
-    { title: "Book", pageIndex: -1, depth: 0 },
-    { title: "Part A", pageIndex: -1, depth: 1 },
-    { title: "Chapter 1", pageIndex: 4, depth: 2 },
-  ];
-  const nestedRes = resolveOutlineHierarchy(nestedUnresolved, 4);
+  const nestedRes = (
+    await inspectPdfBytes(
+      buildOutlineTreePdf(5, [
+        {
+          title: "Book",
+          children: [
+            {
+              title: "Part A",
+              children: [{ title: "Chapter 1", pageIndex: 4 }],
+            },
+          ],
+        },
+      ]),
+      [pageProbe("p4", 4)],
+    )
+  ).byKey.get("p4")?.outline;
   assert(
     nestedRes?.chapter === "Book" &&
       nestedRes?.section === "Part A" &&
@@ -590,13 +843,24 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Nested unresolved ancestors mismatch: ${JSON.stringify(nestedRes)}`,
   );
 
-  // Future-dated ancestor must be excluded when resolving page 10
-  const futureAncestor: OutlineEntry[] = [
-    { title: "Chapter A", pageIndex: 0, depth: 0 },
-    { title: "Future Section", pageIndex: 20, depth: 1 },
-    { title: "Current Detail", pageIndex: 10, depth: 2 },
-  ];
-  const futureRes = resolveOutlineHierarchy(futureAncestor, 10);
+  const futureRes = (
+    await inspectPdfBytes(
+      buildOutlineTreePdf(21, [
+        {
+          title: "Chapter A",
+          pageIndex: 0,
+          children: [
+            {
+              title: "Future Section",
+              pageIndex: 20,
+              children: [{ title: "Current Detail", pageIndex: 10 }],
+            },
+          ],
+        },
+      ]),
+      [pageProbe("p10", 10)],
+    )
+  ).byKey.get("p10")?.outline;
   assert(
     futureRes?.chapter === "Chapter A" &&
       futureRes?.section === undefined &&
@@ -608,18 +872,24 @@ if (fs.existsSync("samples/pdf.pdf")) {
 // Multi-level outline hierarchy resolution on real samples/pdf.pdf + collectItemData Seam 1
 if (fs.existsSync("samples/pdf.pdf")) {
   const sampleBytes = new Uint8Array(fs.readFileSync("samples/pdf.pdf"));
-  const sampleOutline = await extractPdfOutlineFromBytes(sampleBytes);
+  const sampleProbe = await inspectPdfBytes(sampleBytes, [
+    pageProbe("p3", 3),
+    pageProbe("p44", 44),
+    pageProbe("p45", 45),
+    pageProbe("p51", 51),
+    pageProbe("p52", 52),
+  ]);
   assert(
-    sampleOutline.length === 926,
-    `Expected 926 entries in samples/pdf.pdf, got ${sampleOutline.length}`,
+    sampleProbe.outline.length === 926,
+    `Expected 926 entries in samples/pdf.pdf, got ${sampleProbe.outline.length}`,
   );
 
   assert(
-    resolveOutlineHierarchy(sampleOutline, 3) === undefined,
+    sampleProbe.byKey.get("p3")?.outline === undefined,
     "Page 3 precedes Table of Contents in samples/pdf.pdf",
   );
 
-  const p44 = resolveOutlineHierarchy(sampleOutline, 44);
+  const p44 = sampleProbe.byKey.get("p44")?.outline;
   assert(
     p44?.chapter === "Chapter 1: Jakarta Servlets" &&
       p44?.section === undefined &&
@@ -627,7 +897,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Unexpected samples/pdf.pdf page 44 hierarchy: ${JSON.stringify(p44)}`,
   );
 
-  const p45 = resolveOutlineHierarchy(sampleOutline, 45);
+  const p45 = sampleProbe.byKey.get("p45")?.outline;
   assert(
     p45?.chapter === "Chapter 1: Jakarta Servlets" &&
       p45?.section === "1-1. Setting Up a Jakarta EE Application Server" &&
@@ -635,7 +905,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Unexpected samples/pdf.pdf page 45 hierarchy: ${JSON.stringify(p45)}`,
   );
 
-  const p51 = resolveOutlineHierarchy(sampleOutline, 51);
+  const p51 = sampleProbe.byKey.get("p51")?.outline;
   assert(
     p51?.chapter === "Chapter 1: Jakarta Servlets" &&
       p51?.section === "1-3. Packaging, Compiling, and Deploying a Servlet" &&
@@ -643,7 +913,7 @@ if (fs.existsSync("samples/pdf.pdf")) {
     `Unexpected samples/pdf.pdf page 51 hierarchy: ${JSON.stringify(p51)}`,
   );
 
-  const p52 = resolveOutlineHierarchy(sampleOutline, 52);
+  const p52 = sampleProbe.byKey.get("p52")?.outline;
   assert(
     p52?.chapter === "Chapter 1: Jakarta Servlets" &&
       p52?.section === "1-3. Packaging, Compiling, and Deploying a Servlet" &&
@@ -700,7 +970,6 @@ if (fs.existsSync("samples/pdf.pdf")) {
       attachmentContentType: "application/pdf",
       isFileAttachment: () => true,
       getFilePathAsync: async () => "/tmp/sample.pdf",
-      // Return annotations intentionally out of reading order to assert sorting
       getAnnotations: () => [annLate, annEarlySecond, annEarly],
       getNotes: () => [],
     };
@@ -759,16 +1028,16 @@ if (fs.existsSync("samples/pdf.pdf")) {
     assert(
       anns[0].outline?.chapter === "Chapter 1: Jakarta Servlets" &&
         anns[0].outline?.section === undefined &&
-        anns[0].chapter === "Chapter 1: Jakarta Servlets",
-      `Unexpected ANN44 outline/chapter: ${JSON.stringify(anns[0])}`,
+        !("chapter" in anns[0]),
+      `Unexpected ANN44 outline: ${JSON.stringify(anns[0])}`,
     );
     assert(
       anns[2].outline?.chapter === "Chapter 1: Jakarta Servlets" &&
         anns[2].outline?.section ===
           "1-3. Packaging, Compiling, and Deploying a Servlet" &&
         anns[2].outline?.context === "Quick Start" &&
-        anns[2].chapter === "Quick Start",
-      `Unexpected ANN51 outline/chapter: ${JSON.stringify(anns[2])}`,
+        !("chapter" in anns[2]),
+      `Unexpected ANN51 outline: ${JSON.stringify(anns[2])}`,
     );
   } finally {
     (globalThis as any).Zotero = prevZotero;
